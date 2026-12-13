@@ -4,3 +4,5 @@ cmake-build-*/
 .env
 
 CMakeUserPresets.json
+__pycache__/
+*.pyc

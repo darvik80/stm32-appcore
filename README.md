@@ -14,16 +14,16 @@
 
 ```
 CMakeLists.txt      общий entry point: собирает все target из корня репозитория
-targets/stm32/      прошивка hello_rtos: src/ (микроядро и транспорт), cmake/, cmsis/, ld/, пресеты
+firmware/      прошивка hello_rtos: src/ (микроядро и транспорт), cmake/, cmsis/, ld/, пресеты
 applets/            загружаемые образы .app: runtime/, uart/, http/, site/, store/, coap/, mqtt/, iot/, rpc/
-targets/esp32c3/    прошивка моста 802.3 для ESP32-C3 (проект ESP-IDF)
-common/netlink/     общий контракт и COBS/CRC-кодек: компилируется в оба firmware и в хост-тесты
+coprocessor/esp32c3/    прошивка моста 802.3 для ESP32-C3 (проект ESP-IDF)
+shared/netlink/     общий контракт и COBS/CRC-кодек: компилируется в оба firmware и в хост-тесты
 tests/              хост-тесты (doctest + CTest), отдельный CMake-проект
 tools/              сборка апплетов, публикация, прошивка через UART/SWD, провижининг
 docs/ site/ third_party/
 ```
 
-Каждый target сохраняет собственную сборку: у `targets/stm32` свои пресеты CMake и кросс-тулчейн, `targets/esp32c3` — проект ESP-IDF, `tests` — сборка хостовым компилятором. Корневой проект сам ничего не компилирует: он оркестрирует эти три сборки (`firmware`, `host-tests`, `esp32c3`) и служит единой точкой входа.
+Каждый target сохраняет собственную сборку: у `firmware` свои пресеты CMake и кросс-тулчейн, `coprocessor/esp32c3` — проект ESP-IDF, `tests` — сборка хостовым компилятором. Корневой проект сам ничего не компилирует: он оркестрирует эти три сборки (`firmware`, `host-tests`, `esp32c3`) и служит единой точкой входа.
 
 ---
 
@@ -33,12 +33,12 @@ docs/ site/ third_party/
 
 Два уровня с версионированной границей **`KernelApi` (ABI 4)**:
 
-1. **Микроядро (`targets/stm32/src/`)** владеет железом, планировщиком, LittleFS, mbedTLS, сетевым мультиплексором, загрузчиком модулей, счётчиком загрузок (`boot_guard`) и каналом консоли (байты USART2 и SWD-мост).
+1. **Микроядро (`firmware/src/`)** владеет железом, планировщиком, LittleFS, mbedTLS, сетевым мультиплексором, загрузчиком модулей, счётчиком загрузок (`boot_guard`) и каналом консоли (байты USART2 и SWD-мост).
 2. **Апплеты (`applets/`)** — переносимые бинарные модули без libc (`-nostdlib`, ETL вместо STL). С ядром они говорят через `KernelApi`, между собой — через экспортируемые интерфейсы (`get_function`).
 
 ---
 
-## Микроядро (`targets/stm32/src/kernel/`)
+## Микроядро (`firmware/src/kernel/`)
 
 | Приоритет | Поток | Стек | Роль |
 | --- | --- | ---: | --- |
@@ -55,7 +55,7 @@ docs/ site/ third_party/
 * **`boot_guard`** — счётчик неудачных загрузок и безопасный режим (см. ниже).
 * **Консоль** — ядро отдаёт байты USART2 и SWD-моста через `KernelConsoleApi`. Протокол разбирает `uart.app`.
 
-### Контракт `KernelApi` (ABI 4, `targets/stm32/src/kernel/kernel_api.h`)
+### Контракт `KernelApi` (ABI 4, `firmware/src/kernel/kernel_api.h`)
 
 | Таблица | Что предоставляет апплетам |
 | --- | --- |
@@ -184,7 +184,7 @@ python tools/uart_upload.py COM3 reboot
 +-----------------------+------------------------+----------------------------+---------+
 ```
 
-Исходники апплетов: `applets/<name>/<name>_applet.cpp`. Общий код из `targets/stm32/src` подключается через `EXTRA_SOURCES` в `tools/build_applet.py`.
+Исходники апплетов: `applets/<name>/<name>_applet.cpp`. Общий код из `firmware/src` подключается через `EXTRA_SOURCES` в `tools/build_applet.py`.
 
 ### Жизненный цикл и связывание модулей
 
@@ -299,7 +299,7 @@ W25Q16 (2 МБ, SPI1, LittleFS → /flash/)
 │   └── iot.json           # настройки апплета iot (logsEnabled, logLevel)
 └── site/                  # статика для site.app
 
-microSD (SDIO, LittleFS → /fs/)
+microSD (SDIO, LittleFS → /fs/)   # опционально: -DSDCARD_SUPPORT=ON
 └── boot.txt               # счётчик загрузок платы
 ```
 
@@ -307,10 +307,10 @@ microSD (SDIO, LittleFS → /fs/)
 
 | Периферия | Пины STM32 | Назначение |
 | --- | --- | --- |
-| ESP32-C3 (USART3) | PB10 (TX), PB11 (RX) | Мост 802.3 в Wi-Fi (netlink, 460800 → 4.67 Мбод с OVER8, DMA) |
+| ESP32-C3 (netlink) | UART: PB10 (TX), PB11 (RX); SPI: PB12 (CS), PB13 (SCK), PB14 (MISO), PC3 (MOSI); READY: PC0 → C3 GPIO10 | Мост 802.3 в Wi-Fi. UART: 460800 → 4.67 Мбод с OVER8, DMA. SPI: slave SPI2, 5 МГц, mode 0, клокирование по уровню READY |
 | Консоль (USART2) | PA2 (TX), PA3 (RX) | Логи и `uart.app`, 115200 бод. TX работает; RX на текущей плате не отвечает |
 | W25Q16 (SPI1) | PA15 (CS), PB3 (SCK), PB4 (MISO), PB5 (MOSI) | Внешняя флеш 2 МБ (`/flash/`) |
-| microSD (SDIO) | PC8–PC12, PD2 | Карта памяти (`/fs/`) |
+| microSD (SDIO) | PC8–PC12, PD2 | Карта памяти (`/fs/`); опционально, `-DSDCARD_SUPPORT=ON` |
 | LED / heartbeat | PA1 / PD12 | Управляемый LED / системный пульс |
 | SWD | PA13 (SWDIO), PA14 (SWCLK) | Прошивка, отладка и SWD-мост консоли. SWO не выведен: PB3 занят W25Q16 |
 
@@ -343,11 +343,13 @@ cmake --build build --target esp32c3-flash  # прошивка моста (ну�
 * Хост-пресет выбирается автоматически: `host-local` из `tests/CMakeUserPresets.json`, если он там объявлен, иначе `host`. Переопределяется через `-DHOST_TEST_PRESET=<preset>`.
 * Пресет STM32 по умолчанию `stm32-debug`, переопределяется через `-DSTM32_PRESET=stm32-release`.
 * Корень передаёт найденный `CMAKE_MAKE_PROGRAM` (ninja) в под-сборки; если ninja не в `PATH` при конфигурации корня, задайте его явно: `-DCMAKE_MAKE_PROGRAM=<path>`.
+* Физический канал моста выбирается один раз на оба конца: `-DNETLINK_TRANSPORT=uart` (по умолчанию) или `spi`. Сборки `uart` и `spi` взаимно исключающие — прошивки с разными каналами не соединятся и напишут предупреждение в лог (бит `kFeatureSpi` в HELLO).
+* Поддержка microSD (SDIO) выключена по умолчанию: `-DSDCARD_SUPPORT=ON` собирает стек SDIO и монтирует `/fs`. Без неё `/flash` и апплеты работают как обычно, а том `/fs` просто не смонтирован.
 
 ### STM32: команды из каталога таргета
 
 ```bash
-cd targets/stm32
+cd firmware
 
 # 1. Микроядро + все апплеты и манифесты: build/debug/apps/*.{app,json}
 cmake --preset stm32-debug
@@ -361,7 +363,7 @@ cmake --build --preset stm32-debug --target flash_hello_rtos
 
 # 4. Из корня репозитория: заливка .app + .json и запуск апплетов по SWD
 cd ../..
-python tools/uart_upload.py swd put-apps targets/stm32/build/debug/apps
+python tools/uart_upload.py swd put-apps firmware/build/debug/apps
 python tools/uart_upload.py swd start iot
 python tools/uart_upload.py swd apps
 
@@ -370,24 +372,26 @@ python tools/publish_apps.py <device-ip>
 python tools/publish_site.py <device-ip>
 ```
 
-### Прошивка моста ESP32-C3 (`targets/esp32c3/`)
+### Прошивка моста ESP32-C3 (`coprocessor/esp32c3/`)
 
 Отдельный проект ESP-IDF 5.5.1: Wi-Fi STA, прозрачный мост 802.3 и OTA в два слота. Собирается независимо от ядра (из корня те же шаги выполняют `esp32c3` и `esp32c3-flash`):
 
 ```bash
-cd targets/esp32c3
+cd coprocessor/esp32c3
 idf.py set-target esp32c3
 idf.py build
 idf.py -p <port> flash monitor
 ```
 
-UART1 моста: TX GPIO4 → PB11, RX GPIO5 ← PB10, GND общий. NVS модуля хранит ssid/pass, если `WIFI_CONFIG` пришёл с флагом `SAVE`. Форматы `WIFI_STATUS`, `WIFI_SCAN`, `IF_INFO`, `STATS` и OTA зафиксированы в `common/netlink/net_link_proto.h`.
+UART1 моста: TX GPIO4 → PB11, RX GPIO5 ← PB10, GND общий. NVS модуля хранит ssid/pass, если `WIFI_CONFIG` пришёл с флагом `SAVE`. Форматы `WIFI_STATUS`, `WIFI_SCAN`, `IF_INFO`, `STATS` и OTA зафиксированы в `shared/netlink/net_link_proto.h`.
+
+SPI-канал (вместо UART, собирается с `-DNETLINK_TRANSPORT=spi` на обоих концах): C3 — SPI2 master, STM32 — SPI2 slave. C3 GPIO5 → PB12 (CS), GPIO4 → PB13 (SCK), GPIO3 → PC3 (MOSI), GPIO2 → PB14 (MISO), STM32 PC0 → C3 GPIO10 (READY), GND общий. CS на каждую DMA-транзакцию ~1 КиБ, остаток дополняется `0x00`. C3 клокирует, только пока его TX не пуст или READY высок; раз в 500 мс уходит один пробный чанк, чтобы канал работал и без READY. 10 и 8 МГц на этой разводке давали CRC-ошибки, поэтому шина работает на 5 МГц. Смена скорости в SPI-сборке отключена.
 
 ### Обновление с прошивки без `uart.app`
 
 Ядро до ABI 4 с таблицей `console` не умеет запускать `uart.app`. Порядок обновления:
 
-1. Залить файлы с работающей старой прошивкой по SWD, не меняя `autostart.txt`: `put targets/stm32/build/debug/apps/uart.app apps/uart.app` и `uart.json`.
+1. Залить файлы с работающей старой прошивкой по SWD, не меняя `autostart.txt`: `put firmware/build/debug/apps/uart.app apps/uart.app` и `uart.json`.
 2. Записать `autostart.txt`, где `uart` стоит первым. Старое ядро читает этот файл только при загрузке, поэтому до перепрошивки ничего не меняется.
 3. Прошить новое ядро (`flash_hello_rtos`) и проверить `swd ping`, `swd apps`, `swd boot`.
 

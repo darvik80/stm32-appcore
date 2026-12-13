@@ -5,7 +5,7 @@
     {
       "name": "default",
       "displayName": "Repository: firmware + host tests + ESP32-C3",
-      "description": "Orchestrates the targets/stm32, tests and targets/esp32c3 sub-builds. ESP-IDF is taken from IDF_PATH; host presets from tests/CMakeUserPresets.json.",
+      "description": "Orchestrates the firmware, tests and coprocessor/esp32c3 sub-builds. ESP-IDF is taken from IDF_PATH; host presets from tests/CMakeUserPresets.json.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build"
     }

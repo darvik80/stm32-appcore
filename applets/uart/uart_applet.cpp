@@ -3,7 +3,7 @@
  * @brief Applet "uart" (ABI 4): operator console. Line protocol (!PING, !LS, !PUT, !APPS,
  *        !START, !BOOT, !WIFI, !REBOOT, ...) over USART2 and the SWD bridge.
  *
- * The protocol itself is kernel::UartLoader (targets/stm32/src/kernel/uart_loader.cpp, linked in
+ * The protocol itself is kernel::UartLoader (firmware/src/kernel/uart_loader.cpp, linked in
  * through EXTRA_SOURCES). This file only binds it to KernelApi: console bytes, file
  * system, applet manager, boot control and a 10 ms poll of the receive buffers.
  *

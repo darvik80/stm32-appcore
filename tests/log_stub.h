@@ -6,7 +6,7 @@
  * @file log_stub.h
  * @brief Host replacement for the firmware console, backed by log_stub.cpp.
  *
- * targets/stm32/src/log.cpp serializes output through an RTOS mutex, which does not exist
+ * firmware/src/log.cpp serializes output through an RTOS mutex, which does not exist
  * on the host. The stub keeps the last line instead of printing it, so tests can
  * assert what the console would have shown.
  */

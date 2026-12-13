@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Upload applets or files directly to the STM32 board over UART (USART2) or ST-Link SWD.
 
-Uses the line-based ASCII+Base64+CRC32 protocol handled by targets/stm32/src/kernel/uart_loader.cpp.
+Uses the line-based ASCII+Base64+CRC32 protocol handled by firmware/src/kernel/uart_loader.cpp.
 Zero network applets are needed on the board — suitable for bootstrapping a blank flash or
 recovering after an ABI bump.
 
 Examples:
     python tools/uart_upload.py COM3 ping
     python tools/uart_upload.py swd ping
-    python tools/uart_upload.py swd put-apps build/debug/apps
+    python tools/uart_upload.py swd put-apps firmware/build/debug/apps
     python tools/uart_upload.py swd start http
-    python tools/uart_upload.py COM3 put build/debug/apps/http.app apps/http.app
+    python tools/uart_upload.py COM3 put firmware/build/debug/apps/http.app apps/http.app
 """
 
 from __future__ import annotations
@@ -140,7 +140,10 @@ class SwdLink:
                 self._openocd,
                 "-f", "interface/stlink.cfg",
                 "-f", "target/stm32f4x.cfg",
-                "-c", "gdb_port disabled; telnet_port disabled; tcl_port 6666; init",
+                # The ST-Link V2 wedges its DP when the running target is hammered
+                # by SWD traffic; connecting while holding SRST re-syncs it.
+                "-c", "reset_config srst_only srst_nogate connect_assert_srst; "
+                      "gdb_port disabled; telnet_port disabled; tcl_port 6666; init",
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -274,7 +277,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Upload files/applets over STM32 UART or SWD.")
     parser.add_argument("port", help="Serial port (e.g. COM3) or 'swd' for ST-Link SWD bridge")
     parser.add_argument("--baud", type=int, default=115200)
-    parser.add_argument("--elf", type=pathlib.Path, default=pathlib.Path("build/debug/hello_rtos.elf"))
+    parser.add_argument("--elf", type=pathlib.Path, default=pathlib.Path("firmware/build/debug/hello_rtos.elf"))
     parser.add_argument("--openocd", default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -289,7 +292,7 @@ def main() -> int:
     p_put.add_argument("--volume", choices=["flash", "sd"], default="flash")
 
     p_apps_dir = sub.add_parser("put-apps")
-    p_apps_dir.add_argument("dir", type=pathlib.Path, default=pathlib.Path("build/debug/apps"), nargs="?")
+    p_apps_dir.add_argument("dir", type=pathlib.Path, default=pathlib.Path("firmware/build/debug/apps"), nargs="?")
 
     p_rm = sub.add_parser("rm")
     p_rm.add_argument("remote")

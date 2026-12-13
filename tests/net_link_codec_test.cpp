@@ -1,5 +1,6 @@
 #include "doctest.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -174,6 +175,60 @@ TEST_CASE("byte-by-byte feeding delivers the same frame")
 
     CHECK(c.count == 1);
     CHECK(c.payload == payload);
+}
+
+TEST_CASE("idle delimiter padding of a byte-pipe link is ignored")
+{
+    // The SPI transport keeps the clock running and pads idle time with 0x00.
+    // Those extra delimiters must not create frames or error counters.
+    const auto first  = make_frame(FrameType::Ping, 0, 0, 11, {0x10, 0x20});
+    const auto second = make_frame(FrameType::Data, 1, 0, 12, {0x30});
+
+    Collector c;
+    Decoder d;
+    d.set_handler(&Collector::on_frame, &c);
+
+    std::vector<uint8_t> padding(3000, kDelimiter);
+    d.feed(padding.data(), padding.size());
+    d.feed(first.data(), first.size());
+    d.feed(padding.data(), padding.size());
+    d.feed(second.data(), second.size());
+    d.feed(padding.data(), padding.size());
+
+    CHECK(c.count == 2);
+    CHECK(c.type == FrameType::Data);
+    CHECK(c.payload == std::vector<uint8_t>{0x30});
+    CHECK(d.frames() == 2);
+    CHECK(d.crc_errors() == 0);
+    CHECK(d.oversize() == 0);
+}
+
+TEST_CASE("frames survive transfer-sized chunk boundaries")
+{
+    // The SPI master feeds the stream in fixed chunks; a frame may straddle any
+    // number of them.
+    std::vector<uint8_t> stream;
+    for (uint16_t i = 0; i < 20; ++i) {
+        const auto wire = make_frame(FrameType::Data, 1, 0, i,
+                                     {static_cast<uint8_t>(i), 0, 0xFF});
+        stream.insert(stream.end(), wire.begin(), wire.end());
+        stream.insert(stream.end(), 37, kDelimiter);   // idle padding
+    }
+
+    Collector c;
+    Decoder d;
+    d.set_handler(&Collector::on_frame, &c);
+
+    constexpr size_t kChunk = 13;
+    for (size_t off = 0; off < stream.size(); off += kChunk) {
+        const size_t n = std::min(kChunk, stream.size() - off);
+        d.feed(stream.data() + off, n);
+    }
+
+    CHECK(c.count == 20);
+    CHECK(c.req_id == 19);
+    CHECK(d.frames() == 20);
+    CHECK(d.crc_errors() == 0);
 }
 
 TEST_CASE("random byte fuzz never crashes and recovers")

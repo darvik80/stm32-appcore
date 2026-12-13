@@ -24,7 +24,8 @@ constexpr const char kIp[]  = "192.168.1.21";
 constexpr const char kStatus[] =
     "{\"ssid\":\"D15-03\",\"ip\":\"192.168.1.21\",\"uart\":460800,\"led\":0,"
     "\"associated\":1,\"linkReady\":1,\"rssi\":-54,\"channel\":6,\"crcErrors\":0,"
-    "\"uptime\":383,\"heapFree\":91000,\"cpuPercent\":1.2,\"appsTotal\":8,\"appsRunning\":7}";
+    "\"uptime\":383,\"heapFree\":91000,\"c3HeapFree\":96000,\"c3HeapMin\":88000,"
+    "\"c3HeapValid\":1,\"cpuPercent\":1.2,\"appsTotal\":8,\"appsRunning\":7}";
 
 WebRouter::Status make_status(bool led = false, const char* ssid = kNet,
                               const char* ip = kIp, uint32_t uart_baud = 460800)
@@ -41,6 +42,9 @@ WebRouter::Status make_status(bool led = false, const char* ssid = kNet,
     st.crc_errors   = 0;
     st.uptime_s     = 383;
     st.heap_free    = 91000;
+    st.c3_heap_free     = 96000;
+    st.c3_heap_min_free = 88000;
+    st.c3_heap_valid    = true;
     st.cpu_permille = 12;
     st.apps_total   = 8;
     st.apps_running = 7;
@@ -115,6 +119,9 @@ TEST_CASE("status reports Wi-Fi, link and system fields as separate metrics")
     st.crc_errors   = 42;
     st.uptime_s     = 3600;
     st.heap_free    = 1024;
+    st.c3_heap_free     = 0;
+    st.c3_heap_min_free = 0;
+    st.c3_heap_valid    = false;
     st.cpu_permille = 999;
     st.apps_total   = 8;
     st.apps_running = 3;
@@ -129,6 +136,9 @@ TEST_CASE("status reports Wi-Fi, link and system fields as separate metrics")
     CHECK(has(r, "\"crcErrors\":42"));
     CHECK(has(r, "\"uptime\":3600"));
     CHECK(has(r, "\"heapFree\":1024"));
+    CHECK(has(r, "\"c3HeapFree\":0"));
+    CHECK(has(r, "\"c3HeapMin\":0"));
+    CHECK(has(r, "\"c3HeapValid\":0"));
     CHECK(has(r, "\"cpuPercent\":99.9"));
     CHECK(has(r, "\"appsTotal\":8"));
     CHECK(has(r, "\"appsRunning\":3"));

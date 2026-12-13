@@ -221,6 +221,12 @@ int api_respond_stream(HttpConnId conn, const char* status, const char* ctype,
         const uint32_t want = (len - off > kStreamChunk) ? static_cast<uint32_t>(kStreamChunk) : (len - off);
         const int n = src->read(src->ctx, off, g_stream_buf, want);
         if (n <= 0) {
+            if (g_k && g_k->log && g_k->log->write) {
+                char msg[64];
+                applet_util::Text t(msg, sizeof msg);
+                t.add("stream read failed at ").add_uint(off).add(" of ").add_uint(len);
+                g_k->log->write(KERNEL_LOG_WARN, "http", msg);
+            }
             ok = false;
             break;
         }
@@ -362,6 +368,13 @@ void dispatch_headers(ConnSlot& c) noexcept
             st.ssid       = reinterpret_cast<const char*>(ns.ssid);
         } else if (g_k && g_k->config && g_k->config->wifi_ssid) {
             st.ssid = g_k->config->wifi_ssid();
+        }
+
+        KernelPeerMem pm{};
+        if (g_k && g_k->netctl && g_k->netctl->peer_mem && g_k->netctl->peer_mem(&pm)) {
+            st.c3_heap_free     = pm.heap_free;
+            st.c3_heap_min_free = pm.heap_min_free;
+            st.c3_heap_valid    = pm.valid != 0;
         }
 
         if (g_k && g_k->sys && g_k->sys->metrics) {

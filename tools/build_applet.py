@@ -8,7 +8,7 @@ An applet lives in applets/<name>/ with entry point <name>_applet.cpp; any other
 and linked into the same image. Nothing about its address is fixed: it is linked at 0 and
 the core relocates it when it loads it. The output file is
 
-    AppletHeader (48 bytes, targets/stm32/src/applet/applet_abi.h)
+    AppletHeader (48 bytes, firmware/src/applet/applet_abi.h)
     image        the linked bytes, from 0 up to the end of .data
     relocations  one uint32 per absolute address in the image (the image offset of the word)
 
@@ -39,7 +39,7 @@ APPLET_MAGIC = 0x4C505041          # "APPL" little-endian
 HEADER_FMT = "<IHHIIII16sII"       # AppletHeader, 48 bytes
 NAME_CAP = 16
 NAME_RE = re.compile(r"[a-z0-9_]{1,%d}" % (NAME_CAP - 1))
-IMAGE_LIMIT = 32 * 1024            # heap budget for applet images (targets/stm32/ld/STM32F407VE.ld)
+IMAGE_LIMIT = 32 * 1024            # heap budget for applet images (firmware/ld/STM32F407VE.ld)
 
 # ELF constants (32-bit little-endian).
 SHT_REL = 9
@@ -56,7 +56,7 @@ COMMON_FLAGS = [
     "-ffunction-sections", "-fdata-sections", "-fno-common",
     "-fno-asynchronous-unwind-tables",
     "-Wall", "-Wextra", "-Wshadow",
-    "-I", str(ROOT / "targets" / "stm32" / "src"), "-I", str(ROOT / "applets"),
+    "-I", str(ROOT / "firmware" / "src"), "-I", str(ROOT / "applets"),
     "-I", str(ROOT / "third_party/etl/include"),
 ]
 CXX_FLAGS = [
@@ -90,12 +90,12 @@ def run(cmd: list[str]) -> None:
 # Firmware sources an applet compiles in besides the .cpp files of its own folder.
 # The http applet answers with the router and the 404 page that the firmware used to carry.
 EXTRA_SOURCES = {
-    "http": ["targets/stm32/src/web/web_router.cpp"],
-    "site": ["targets/stm32/src/web/assets/not_found_page.cpp"],
-    "coap": ["targets/stm32/src/coap/coap_codec.cpp"],
-    "mqtt": ["targets/stm32/src/mqtt/mqtt_codec.cpp", "targets/stm32/src/mqtt/mqtt_frame.cpp"],
-    "uart": ["targets/stm32/src/kernel/uart_loader.cpp"],
-    "rpc": ["targets/stm32/src/kernel/uart_loader.cpp"],
+    "http": ["firmware/src/web/web_router.cpp"],
+    "site": ["firmware/src/web/assets/not_found_page.cpp"],
+    "coap": ["firmware/src/coap/coap_codec.cpp"],
+    "mqtt": ["firmware/src/mqtt/mqtt_codec.cpp", "firmware/src/mqtt/mqtt_frame.cpp"],
+    "uart": ["firmware/src/kernel/uart_loader.cpp"],
+    "rpc": ["firmware/src/kernel/uart_loader.cpp"],
 }
 
 

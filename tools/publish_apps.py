@@ -3,7 +3,7 @@
 
     python tools/publish_apps.py <device-ip> [--token <token>] [--port 80] [--dir <folder>]
 
-Every <name>.app in the folder (default build/debug/apps, made by
+Every <name>.app in the folder (default firmware/build/debug/apps, made by
 `cmake --build --preset stm32-debug --target applets`) is stored as
 /flash/apps/<name>.app. Existing images are replaced.
 
@@ -26,7 +26,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import upload  # noqa: E402  (tools/upload.py, next to this file)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULT_DIR = ROOT / "build" / "debug" / "apps"
+DEFAULT_DIR = ROOT / "firmware" / "build" / "debug" / "apps"
 
 
 def main() -> int:
@@ -34,7 +34,7 @@ def main() -> int:
     parser.add_argument("host", help="device IP or host name")
     parser.add_argument("--port", type=int, default=80)
     parser.add_argument("--dir", type=pathlib.Path, default=DEFAULT_DIR,
-                        help="folder with the .app images (default: build/debug/apps)")
+                        help="folder with the .app images (default: firmware/build/debug/apps)")
     parser.add_argument("--token", default=os.environ.get("UPLOAD_TOKEN", ""),
                         help="upload token (default: $UPLOAD_TOKEN)")
     parser.add_argument("--timeout", type=float, default=120.0,

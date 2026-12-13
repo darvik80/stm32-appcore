@@ -58,37 +58,38 @@ add_executable(host_tests
   kernel_boot_policy_test.cpp
   kernel_net_test.cpp
   net_link_codec_test.cpp
+  tx_ready_gate_test.cpp
   net_if_select_test.cpp
   dns_resolve_policy_test.cpp
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs.c
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs_util.c
   ${FIRMWARE_ROOT}/third_party/cjson/cJSON.c
-  ${FIRMWARE_ROOT}/targets/stm32/src/storage/lfs_volume.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/kernel/event_loop.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/kernel/module_loader.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/kernel/uart_loader.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/kernel/net_mux.cpp
-  ${FIRMWARE_ROOT}/common/netlink/net_link_codec.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/web/web_router.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/web/assets/not_found_page.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/mqtt/mqtt_codec.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/mqtt/mqtt_frame.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/mqtt/mqtt_client.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/coap/coap_codec.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/coap/coap_client.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/iot/iot_json.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/iot/iot_rpc.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/iot/iot_client.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/iot/iot_coap_client.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/iot/iot_device_info.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/iot/iot_log_sink.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/iot/iot_metrics.cpp
-  ${FIRMWARE_ROOT}/targets/stm32/src/iot/iot_ntp.cpp
+  ${FIRMWARE_ROOT}/firmware/src/storage/lfs_volume.cpp
+  ${FIRMWARE_ROOT}/firmware/src/kernel/event_loop.cpp
+  ${FIRMWARE_ROOT}/firmware/src/kernel/module_loader.cpp
+  ${FIRMWARE_ROOT}/firmware/src/kernel/uart_loader.cpp
+  ${FIRMWARE_ROOT}/firmware/src/kernel/net_mux.cpp
+  ${FIRMWARE_ROOT}/shared/netlink/net_link_codec.cpp
+  ${FIRMWARE_ROOT}/firmware/src/web/web_router.cpp
+  ${FIRMWARE_ROOT}/firmware/src/web/assets/not_found_page.cpp
+  ${FIRMWARE_ROOT}/firmware/src/mqtt/mqtt_codec.cpp
+  ${FIRMWARE_ROOT}/firmware/src/mqtt/mqtt_frame.cpp
+  ${FIRMWARE_ROOT}/firmware/src/mqtt/mqtt_client.cpp
+  ${FIRMWARE_ROOT}/firmware/src/coap/coap_codec.cpp
+  ${FIRMWARE_ROOT}/firmware/src/coap/coap_client.cpp
+  ${FIRMWARE_ROOT}/firmware/src/iot/iot_json.cpp
+  ${FIRMWARE_ROOT}/firmware/src/iot/iot_rpc.cpp
+  ${FIRMWARE_ROOT}/firmware/src/iot/iot_client.cpp
+  ${FIRMWARE_ROOT}/firmware/src/iot/iot_coap_client.cpp
+  ${FIRMWARE_ROOT}/firmware/src/iot/iot_device_info.cpp
+  ${FIRMWARE_ROOT}/firmware/src/iot/iot_log_sink.cpp
+  ${FIRMWARE_ROOT}/firmware/src/iot/iot_metrics.cpp
+  ${FIRMWARE_ROOT}/firmware/src/iot/iot_ntp.cpp
 )
 
 target_include_directories(host_tests PRIVATE
-  ${FIRMWARE_ROOT}/targets/stm32/src      # firmware headers exactly as the cross build sees them
-  ${FIRMWARE_ROOT}/common                # shared netlink protocol and codec
+  ${FIRMWARE_ROOT}/firmware/src      # firmware headers exactly as the cross build sees them
+  ${FIRMWARE_ROOT}/shared                # shared netlink protocol and codec
   ${FIRMWARE_ROOT}/applets                # applet sources, compiled into the applet tests
   ${CMAKE_CURRENT_SOURCE_DIR}            # log_stub.h, applet_fake_host.h
   ${CMAKE_CURRENT_SOURCE_DIR}/os_shim
@@ -101,7 +102,7 @@ target_include_directories(host_tests PRIVATE
 target_compile_definitions(host_tests PRIVATE LFS_NO_MALLOC LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
 set_source_files_properties(${FIRMWARE_ROOT}/third_party/littlefs/lfs.c PROPERTIES COMPILE_OPTIONS -Wno-shadow)
 
-# Keep ETL's runtime checks in the host build (the firmware strips them, see targets/stm32/src/etl_profile.h).
+# Keep ETL's runtime checks in the host build (the firmware strips them, see firmware/src/etl_profile.h).
 # The host test binary also links the hosted C++ library, so ETL must use the compiler's
 # std::initializer_list instead of defining its own in namespace std (that would clash).
 target_compile_definitions(host_tests PRIVATE ETL_PROFILE_KEEP_CHECKS ETL_FORCE_STD_INITIALIZER_LIST)
