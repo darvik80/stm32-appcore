@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "applet_config.h"
 #include "coap/coap_api.h"
 #include "etl/string_view.h"
 #include "kernel/kernel_api.h"
@@ -1507,6 +1508,10 @@ const char* tx_name(uint8_t kind) noexcept
 
 uint8_t pick_transport() noexcept
 {
+#if !MQTT_SUPPORT
+    // The MQTT applet is not linked in; CoAP is the only transport that can run.
+    return kTxCoap;
+#else
     if (g_iot.excluded_tx != kTxNone) {
         return g_iot.excluded_tx == kTxCoap ? kTxMqtt : kTxCoap;
     }
@@ -1515,6 +1520,7 @@ uint8_t pick_transport() noexcept
     if (applet_running(tx_name(pref)))  return pref;
     if (applet_running(tx_name(other))) return other;
     return pref;
+#endif
 }
 
 /// Load the transport applet if it is not running and bind its API.

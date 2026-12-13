@@ -9,9 +9,10 @@
 //*                            bridges 802.3 frames to Wi-Fi.
 //*       prio 1  app-loop   - cooperative EventLoop hosting every applet as a
 //*                            firmware-resident component: the uart console, the
-//*                            web stack, rpc, iot and the coap/mqtt transports,
-//*                            plus 500 ms PD12 heartbeat and IWDG kick. Boot-loop
-//*                            breaker (safe mode) is decided at reset.
+//*                            web stack, iot and coap, plus the optional
+//*                            store/site/rpc/mqtt, 500 ms PD12 heartbeat and
+//*                            IWDG kick. Boot-loop breaker (safe mode) is decided
+//*                            at reset.
 //*
 //******************************************************************************
 
@@ -73,10 +74,14 @@ extern const AppletModule store_applet_info;
 #if SITE_SUPPORT
 extern const AppletModule site_applet_info;
 #endif
+#if RPC_SUPPORT
 extern const AppletModule rpc_applet_info;
+#endif
 extern const AppletModule iot_applet_info;
 extern const AppletModule coap_applet_info;
+#if MQTT_SUPPORT
 extern const AppletModule mqtt_applet_info;
+#endif
 AppletComponent g_uart_component(uart_applet_info, kernel::module_loader(), kernel::api());
 AppletComponent g_http_component(http_applet_info, kernel::module_loader(), kernel::api());
 #if STORE_SUPPORT
@@ -85,10 +90,14 @@ AppletComponent g_store_component(store_applet_info, kernel::module_loader(), ke
 #if SITE_SUPPORT
 AppletComponent g_site_component(site_applet_info, kernel::module_loader(), kernel::api());
 #endif
+#if RPC_SUPPORT
 AppletComponent g_rpc_component(rpc_applet_info, kernel::module_loader(), kernel::api());
+#endif
 AppletComponent g_iot_component(iot_applet_info, kernel::module_loader(), kernel::api());
 AppletComponent g_coap_component(coap_applet_info, kernel::module_loader(), kernel::api());
+#if MQTT_SUPPORT
 AppletComponent g_mqtt_component(mqtt_applet_info, kernel::module_loader(), kernel::api());
+#endif
 #if LUA_SUPPORT
 LuaService g_lua_service(kernel::api());
 #endif
@@ -401,11 +410,15 @@ int main()
         nullptr);
 
     // On-demand built-ins: autostart.txt, the console and iot start them with
-    // load(); rpc, iot and both transports keep an exact load/unload lifecycle.
+    // load(); iot and the transports keep an exact load/unload lifecycle.
+#if RPC_SUPPORT
     g_rpc_component.publish_on_demand();
+#endif
     g_iot_component.publish_on_demand();
     g_coap_component.publish_on_demand();
+#if MQTT_SUPPORT
     g_mqtt_component.publish_on_demand();
+#endif
 
     // Built-in services: LED drivers first, then the heartbeat that toggles one,
     // then the always-on uart and web components that applets see as running.

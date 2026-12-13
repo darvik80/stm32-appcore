@@ -40,8 +40,10 @@ endif()
 
 option(SDCARD_SUPPORT "Build microSD (SDIO) support into the STM32 firmware" OFF)
 option(LUA_SUPPORT "Build the Lua scripting service into the STM32 firmware" ON)
-option(STORE_SUPPORT "Build the upload/format applet into the STM32 firmware" ON)
+option(STORE_SUPPORT "Build the upload/format applet into the STM32 firmware" OFF)
 option(SITE_SUPPORT "Build the static site applet into the STM32 firmware" ON)
+option(RPC_SUPPORT "Build the RPC applet into the STM32 firmware" OFF)
+option(MQTT_SUPPORT "Build the MQTT transport applet into the STM32 firmware" OFF)
 
 set(STM32_PRESET stm32-debug CACHE STRING
     "Configure and build preset in firmware")
@@ -94,7 +96,8 @@ endif()
 set(_netlink_args "-DNETLINK_TRANSPORT=${NETLINK_TRANSPORT}")
 set(_sdcard_args "-DSDCARD_SUPPORT=${SDCARD_SUPPORT}")
 set(_lua_args "-DLUA_SUPPORT=${LUA_SUPPORT}")
-set(_applet_args "-DSTORE_SUPPORT=${STORE_SUPPORT}" "-DSITE_SUPPORT=${SITE_SUPPORT}")
+set(_applet_args "-DSTORE_SUPPORT=${STORE_SUPPORT}" "-DSITE_SUPPORT=${SITE_SUPPORT}"
+                 "-DRPC_SUPPORT=${RPC_SUPPORT}" "-DMQTT_SUPPORT=${MQTT_SUPPORT}")
 
 #------------------------------------------------------------------------------
 # STM32 firmware (firmware)

@@ -127,12 +127,14 @@ endif()
 option(LUA_SUPPORT "Build the Lua scripting service (!LUA)" ON)
 
 #------------------------------------------------------------------------------
-# Optional resident applets. Both are plain components on top of http; dropping
-# one removes its routes and its entry from the loader table, so autostart and
-# the console list skip it automatically.
+# Optional resident applets. They are plain components on top of the kernel;
+# dropping one removes its routes/API and its entry from the loader table, so
+# autostart and the console list skip it automatically.
 #------------------------------------------------------------------------------
-option(STORE_SUPPORT "Build the upload/format applet (PUT /flash, POST /format)" ON)
+option(STORE_SUPPORT "Build the upload/format applet (PUT /flash, POST /format)" OFF)
 option(SITE_SUPPORT "Build the static site applet (GET / from /flash/site/)" ON)
+option(RPC_SUPPORT "Build the RPC applet (v1/me/rpc request channel)" OFF)
+option(MQTT_SUPPORT "Build the MQTT transport applet (alternative to CoAP)" OFF)
 
 #------------------------------------------------------------------------------
 # Target: scmRTOS microkernel (two threads, ABI 4)
@@ -140,8 +142,8 @@ option(SITE_SUPPORT "Build the static site applet (GET / from /flash/site/)" ON)
 #   prio 0 net-driver - lwIP 2.2 raw API (NO_SYS=1), sole owner of USART3, the
 #                       netlink UART to the ESP32-C3 L2 bridge, DHCP and DNS
 #   prio 1 app-loop   - cooperative EventLoop hosting every applet as a firmware-
-#                       resident component (uart, http, rpc, iot, the optional
-#                       store/site and the coap/mqtt transports)
+#                       resident component (uart, http, iot, coap and the
+#                       optional store/site/rpc/mqtt)
 #
 # All applets are linked into appcore and registered in the loader table, so the
 # console, autostart and RPC see them under their applet names. No application
@@ -180,8 +182,6 @@ add_executable(appcore
   src/web/web_router.cpp
   src/web/assets/not_found_page.cpp
   src/coap/coap_codec.cpp
-  src/mqtt/mqtt_codec.cpp
-  src/mqtt/mqtt_frame.cpp
   src/kernel/rtos.cpp
   src/kernel/rtos_port_cm4f.S
   src/service/led_service.cpp
@@ -189,10 +189,8 @@ add_executable(appcore
   src/service/applet_component.cpp
   ${REPO_ROOT}/applets/uart/uart_applet.cpp
   ${REPO_ROOT}/applets/http/http_applet.cpp
-  ${REPO_ROOT}/applets/rpc/rpc_applet.cpp
   ${REPO_ROOT}/applets/iot/iot_applet.cpp
   ${REPO_ROOT}/applets/coap/coap_applet.cpp
-  ${REPO_ROOT}/applets/mqtt/mqtt_applet.cpp
 )
 
 if(LUA_SUPPORT)
@@ -225,6 +223,27 @@ else()
   target_compile_definitions(appcore PRIVATE SITE_SUPPORT=0)
 endif()
 
+if(RPC_SUPPORT)
+  target_sources(appcore PRIVATE ${REPO_ROOT}/applets/rpc/rpc_applet.cpp)
+  set_source_files_properties(${REPO_ROOT}/applets/rpc/rpc_applet.cpp PROPERTIES
+    COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=rpc_applet_info)
+  target_compile_definitions(appcore PRIVATE RPC_SUPPORT=1)
+else()
+  target_compile_definitions(appcore PRIVATE RPC_SUPPORT=0)
+endif()
+
+if(MQTT_SUPPORT)
+  target_sources(appcore PRIVATE
+    ${REPO_ROOT}/applets/mqtt/mqtt_applet.cpp
+    src/mqtt/mqtt_codec.cpp
+    src/mqtt/mqtt_frame.cpp)
+  set_source_files_properties(${REPO_ROOT}/applets/mqtt/mqtt_applet.cpp PROPERTIES
+    COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=mqtt_applet_info)
+  target_compile_definitions(appcore PRIVATE MQTT_SUPPORT=1)
+else()
+  target_compile_definitions(appcore PRIVATE MQTT_SUPPORT=0)
+endif()
+
 configure_fw_target(appcore)
 
 # Every applet is a firmware-resident component. The descriptor symbol differs
@@ -233,14 +252,10 @@ set_source_files_properties(${REPO_ROOT}/applets/uart/uart_applet.cpp PROPERTIES
   COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=uart_applet_info)
 set_source_files_properties(${REPO_ROOT}/applets/http/http_applet.cpp PROPERTIES
   COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=http_applet_info)
-set_source_files_properties(${REPO_ROOT}/applets/rpc/rpc_applet.cpp PROPERTIES
-  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=rpc_applet_info)
 set_source_files_properties(${REPO_ROOT}/applets/iot/iot_applet.cpp PROPERTIES
   COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=iot_applet_info)
 set_source_files_properties(${REPO_ROOT}/applets/coap/coap_applet.cpp PROPERTIES
   COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=coap_applet_info)
-set_source_files_properties(${REPO_ROOT}/applets/mqtt/mqtt_applet.cpp PROPERTIES
-  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=mqtt_applet_info)
 
 if(NETLINK_TRANSPORT STREQUAL "spi")
   target_compile_definitions(appcore PRIVATE NETLINK_TRANSPORT_SPI=1)
@@ -252,43 +267,26 @@ else()
 endif()
 
 #------------------------------------------------------------------------------
-# mbedTLS 3.6 (third_party/mbedtls): DTLS 1.2 PSK for CoAPS (:5684) and
-# TLS 1.2 ECDHE-ECDSA + X.509 server verification for MQTTS (:8883).
-# Configuration: src/tls/mbedtls_config.h. Only the library sources that the
-# configuration uses are listed; the rest of the library is not built.
+# mbedTLS 3.6 (third_party/mbedtls): DTLS 1.2 PSK for CoAPS (:5684) and,
+# when the MQTT applet is built, TLS 1.2 ECDHE-ECDSA + X.509 server
+# verification for MQTTS (:8883). Configuration: src/tls/mbedtls_config.h,
+# which follows MQTT_SUPPORT. Only the library sources the configuration uses
+# are listed; the rest of the library is not built.
 # Upstream: mbedtls-3.6.8 (Apache-2.0 OR GPL-2.0-or-later, see LICENSE).
 #------------------------------------------------------------------------------
 set(MBEDTLS_DIR ${REPO_ROOT}/third_party/mbedtls)
 set(MBEDTLS_SOURCES
   ${MBEDTLS_DIR}/library/aes.c
-  ${MBEDTLS_DIR}/library/asn1parse.c
-  ${MBEDTLS_DIR}/library/asn1write.c
-  ${MBEDTLS_DIR}/library/base64.c
-  ${MBEDTLS_DIR}/library/bignum.c
-  ${MBEDTLS_DIR}/library/bignum_core.c
-  ${MBEDTLS_DIR}/library/bignum_mod.c
-  ${MBEDTLS_DIR}/library/bignum_mod_raw.c
   ${MBEDTLS_DIR}/library/ccm.c
   ${MBEDTLS_DIR}/library/cipher.c
   ${MBEDTLS_DIR}/library/cipher_wrap.c
   ${MBEDTLS_DIR}/library/constant_time.c
   ${MBEDTLS_DIR}/library/ctr_drbg.c
-  ${MBEDTLS_DIR}/library/ecdh.c
-  ${MBEDTLS_DIR}/library/ecdsa.c
-  ${MBEDTLS_DIR}/library/ecp.c
-  ${MBEDTLS_DIR}/library/ecp_curves.c
   ${MBEDTLS_DIR}/library/entropy.c
   ${MBEDTLS_DIR}/library/entropy_poll.c
   ${MBEDTLS_DIR}/library/error.c
-  ${MBEDTLS_DIR}/library/gcm.c
   ${MBEDTLS_DIR}/library/md.c
   ${MBEDTLS_DIR}/library/memory_buffer_alloc.c
-  ${MBEDTLS_DIR}/library/oid.c
-  ${MBEDTLS_DIR}/library/pem.c
-  ${MBEDTLS_DIR}/library/pk.c
-  ${MBEDTLS_DIR}/library/pk_ecc.c
-  ${MBEDTLS_DIR}/library/pk_wrap.c
-  ${MBEDTLS_DIR}/library/pkparse.c
   ${MBEDTLS_DIR}/library/platform.c
   ${MBEDTLS_DIR}/library/platform_util.c
   ${MBEDTLS_DIR}/library/sha256.c
@@ -297,10 +295,31 @@ set(MBEDTLS_SOURCES
   ${MBEDTLS_DIR}/library/ssl_msg.c
   ${MBEDTLS_DIR}/library/ssl_tls.c
   ${MBEDTLS_DIR}/library/ssl_tls12_client.c
-  ${MBEDTLS_DIR}/library/ssl_tls12_server.c
-  ${MBEDTLS_DIR}/library/x509.c
-  ${MBEDTLS_DIR}/library/x509_crt.c
 )
+if(MQTT_SUPPORT)
+  list(APPEND MBEDTLS_SOURCES
+    ${MBEDTLS_DIR}/library/asn1parse.c
+    ${MBEDTLS_DIR}/library/asn1write.c
+    ${MBEDTLS_DIR}/library/base64.c
+    ${MBEDTLS_DIR}/library/bignum.c
+    ${MBEDTLS_DIR}/library/bignum_core.c
+    ${MBEDTLS_DIR}/library/bignum_mod.c
+    ${MBEDTLS_DIR}/library/bignum_mod_raw.c
+    ${MBEDTLS_DIR}/library/ecdh.c
+    ${MBEDTLS_DIR}/library/ecdsa.c
+    ${MBEDTLS_DIR}/library/ecp.c
+    ${MBEDTLS_DIR}/library/ecp_curves.c
+    ${MBEDTLS_DIR}/library/gcm.c
+    ${MBEDTLS_DIR}/library/oid.c
+    ${MBEDTLS_DIR}/library/pem.c
+    ${MBEDTLS_DIR}/library/pk.c
+    ${MBEDTLS_DIR}/library/pk_ecc.c
+    ${MBEDTLS_DIR}/library/pk_wrap.c
+    ${MBEDTLS_DIR}/library/pkparse.c
+    ${MBEDTLS_DIR}/library/x509.c
+    ${MBEDTLS_DIR}/library/x509_crt.c
+  )
+endif()
 target_sources(appcore PRIVATE ${MBEDTLS_SOURCES})
 target_include_directories(appcore PRIVATE
   ${MBEDTLS_DIR}/include

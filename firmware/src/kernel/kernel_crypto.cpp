@@ -9,8 +9,10 @@
 #include "mbedtls/md.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
+#if defined(MBEDTLS_X509_CRT_PARSE_C)
 #include "mbedtls/x509_crt.h"
 #include "tls/cogitor_ca.h"
+#endif
 #include "tls/mbedtls_port.h"
 
 struct KernelTlsSession {
@@ -26,8 +28,10 @@ struct KernelTlsSession {
     mbedtls_ssl_config       conf{};
     mbedtls_entropy_context  entropy{};
     mbedtls_ctr_drbg_context ctr_drbg{};
+#if defined(MBEDTLS_X509_CRT_PARSE_C)
     mbedtls_x509_crt         ca;        // trust anchor when server verification is on
     bool                     ca_inited = false;
+#endif
 
     // Single-record inbound ciphertext + decrypted plaintext scratch (in CCMRAM, off stack).
     uint8_t  rx_buf[1280]{};
@@ -211,10 +215,12 @@ void cleanup_session(KernelTlsSession* s) noexcept
     mbedtls_ssl_config_free(&s->conf);
     mbedtls_ctr_drbg_free(&s->ctr_drbg);
     mbedtls_entropy_free(&s->entropy);
+#if defined(MBEDTLS_X509_CRT_PARSE_C)
     if (s->ca_inited) {
         mbedtls_x509_crt_free(&s->ca);
         s->ca_inited = false;
     }
+#endif
     s->in_use     = false;
     s->handshaked = false;
     s->sock       = KERNEL_INVALID_SOCKET;
@@ -311,6 +317,11 @@ KernelTlsSession* start_session(KernelSocket sock, const KernelTlsCallbacks* cb,
         return nullptr;
     if (g_session.in_use || !cogitor::tls::tls_port_init())
         return nullptr;
+#if !defined(MBEDTLS_X509_CRT_PARSE_C)
+    (void) ca_pem;
+    (void) ca_pem_len;
+    if (verify) return nullptr;      // this image carries no X.509 support
+#endif
     if (verify && (!server_name || server_name[0] == '\0'))
         return nullptr;
 
@@ -354,6 +365,7 @@ KernelTlsSession* start_session(KernelSocket sock, const KernelTlsCallbacks* cb,
         }
     }
 
+#if defined(MBEDTLS_X509_CRT_PARSE_C)
     if (verify) {
         const char*  ca_text = ca_pem ? ca_pem : cogitor::tls::kCogitorCaPem;
         const size_t ca_size = ca_pem
@@ -370,6 +382,7 @@ KernelTlsSession* start_session(KernelSocket sock, const KernelTlsCallbacks* cb,
         mbedtls_ssl_conf_ca_chain(&s->conf, &s->ca, nullptr);
         mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
     }
+#endif
 
     if (mbedtls_ssl_setup(&s->ssl, &s->conf) != 0) {
         cleanup_session(s);

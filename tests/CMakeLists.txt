@@ -107,6 +107,12 @@ target_include_directories(host_tests PRIVATE
 
 # LittleFS is built the same way as in the firmware: no malloc, no debug output.
 target_compile_definitions(host_tests PRIVATE LFS_NO_MALLOC LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
+
+# The host build compiles every applet on purpose, so the firmware defaults that
+# leave optional applets out of the image (store/rpc/mqtt) must not hide their
+# code paths from the tests.
+target_compile_definitions(host_tests PRIVATE
+  STORE_SUPPORT=1 SITE_SUPPORT=1 RPC_SUPPORT=1 MQTT_SUPPORT=1)
 set_source_files_properties(${FIRMWARE_ROOT}/third_party/littlefs/lfs.c PROPERTIES COMPILE_OPTIONS -Wno-shadow)
 
 # Keep ETL's runtime checks in the host build (the firmware strips them, see firmware/src/etl_profile.h).
