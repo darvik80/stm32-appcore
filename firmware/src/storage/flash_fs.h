@@ -40,7 +40,7 @@ void write_abort();
 /** @brief Read a whole file; see LfsVolume::read_file(). */
 bool read_file(const char* path, void* buf, uint32_t cap, uint32_t& len);
 
-/** @brief The volume itself, for the core modules that share it (the applet loader, see applet/applet_host.h). */
+/** @brief The volume itself, for core modules that share it (services, loader table). */
 LfsVolume& volume();
 
 } // namespace flashfs

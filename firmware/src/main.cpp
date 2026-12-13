@@ -24,6 +24,7 @@
 #include "board/device_secrets.h"
 #include "board/flash_config.h"
 
+#include "applet_config.h"
 #include "driver/pin.h"
 #include "iot/iot_config.h"
 #include "kernel/boot_guard.h"
@@ -36,6 +37,10 @@
 #include "service/applet_component.h"
 #include "service/heartbeat_service.h"
 #include "service/led_service.h"
+#include "service/lua_config.h"
+#if LUA_SUPPORT
+#include "service/lua_service.h"
+#endif
 #if SDCARD_SUPPORT
 #include "storage/card_fs.h"
 #include "storage/sd_card.h"
@@ -62,26 +67,37 @@ HeartbeatService g_heartbeat("heartbeat", g_led_heartbeat, kernel::event_loop(),
 
 extern const AppletModule uart_applet_info;
 extern const AppletModule http_applet_info;
+#if STORE_SUPPORT
 extern const AppletModule store_applet_info;
+#endif
+#if SITE_SUPPORT
 extern const AppletModule site_applet_info;
+#endif
 extern const AppletModule rpc_applet_info;
 extern const AppletModule iot_applet_info;
 extern const AppletModule coap_applet_info;
 extern const AppletModule mqtt_applet_info;
 AppletComponent g_uart_component(uart_applet_info, kernel::module_loader(), kernel::api());
 AppletComponent g_http_component(http_applet_info, kernel::module_loader(), kernel::api());
+#if STORE_SUPPORT
 AppletComponent g_store_component(store_applet_info, kernel::module_loader(), kernel::api());
+#endif
+#if SITE_SUPPORT
 AppletComponent g_site_component(site_applet_info, kernel::module_loader(), kernel::api());
+#endif
 AppletComponent g_rpc_component(rpc_applet_info, kernel::module_loader(), kernel::api());
 AppletComponent g_iot_component(iot_applet_info, kernel::module_loader(), kernel::api());
 AppletComponent g_coap_component(coap_applet_info, kernel::module_loader(), kernel::api());
 AppletComponent g_mqtt_component(mqtt_applet_info, kernel::module_loader(), kernel::api());
+#if LUA_SUPPORT
+LuaService g_lua_service(kernel::api());
+#endif
 
 //------------------------------------------------------------------------------
 // Thread stacks (8-byte aligned).
 //------------------------------------------------------------------------------
 alignas(8) uint32_t g_net_stack[4096 / sizeof(uint32_t)];
-alignas(8) uint32_t g_app_stack[5120 / sizeof(uint32_t)];
+alignas(8) uint32_t g_app_stack[8192 / sizeof(uint32_t)];  // Lua runs on this stack
 
 //------------------------------------------------------------------------------
 // Synchronization & shared drivers.
@@ -400,8 +416,15 @@ int main()
         services.add(g_led_web);
         services.add(g_uart_component);              // slot 3
         services.add(g_http_component);              // slot 4
+#if STORE_SUPPORT
         services.add(g_store_component, 1u << 4);    // needs http
+#endif
+#if SITE_SUPPORT
         services.add(g_site_component, 1u << 4);     // needs http
+#endif
+#if LUA_SUPPORT
+        services.add(g_lua_service);                 // !LUA, lazy interpreter
+#endif
         services.bring_up();
         const int8_t failed = services.failed_index();
         if (failed >= 0) {

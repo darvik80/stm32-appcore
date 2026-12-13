@@ -50,7 +50,7 @@ bool begin() noexcept
     store(r);
 
     if (g_skip_uart) {
-        LOG_WARN("boot", "previous boot crashed in uart.app init: skipping uart this boot");
+        LOG_WARN("boot", "previous boot crashed during uart init: skipping uart this boot");
     }
     if (g_safe) {
         LOG_WARN("boot", "SAFE MODE after %lu unhealthy boots: recovery applets only (!BOOT normal to exit)",

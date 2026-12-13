@@ -224,7 +224,7 @@ const char* state_str(KernelAppletState s) noexcept
     }
 }
 
-/// STM32 loads applets from /flash/apps/*.app — always external for the platform UI.
+/// All applets are firmware-resident; the platform still sees kind=external.
 const char* applet_kind(const char*) noexcept { return "external"; }
 
 const char* applet_role(const char* name) noexcept
@@ -707,124 +707,15 @@ const RpcApiV1* rpc_api() noexcept
 {
     if (!g_k || !g_k->applet || !g_k->applet->get_function) return nullptr;
     const RpcApiV1* api = static_cast<const RpcApiV1*>(g_k->applet->get_function("rpc", RPC_API_V1_NAME));
-    return (api && api->version == 2u && api->exec && api->transfer) ? api : nullptr;
+    return (api && api->version == 3u && api->exec) ? api : nullptr;
 }
 
-// True when @p word occurs in @p s. The applet runtime has no strstr.
-bool has_word(const char* s, const char* word) noexcept
+// applet install-begin|install-chunk|install-end|install-abort. Applets are firmware-resident,
+// so there is nothing to install: the action names stay accepted with a clear 501 reply.
+void handle_install_rpc(etl::string_view req_id, etl::string_view) noexcept
 {
-    const size_t wl = std::strlen(word);
-    for (; *s; ++s) {
-        if (std::strncmp(s, word, wl) == 0) return true;
-    }
-    return false;
-}
-
-// A console reply "!OK ..." or "!ERR <reason>" as an RPC reply. Code 0 is ok.
-void reply_console_text(etl::string_view req_id, const char* text) noexcept
-{
-    if (std::strncmp(text, "!ERR ", 5) == 0) {
-        char msg[96];
-        size_t n = 0;
-        for (const char* p = text + 5; *p && *p != '\n' && n + 1 < sizeof msg; ++p) msg[n++] = *p;
-        msg[n] = '\0';
-        // Mismatch: the bytes were received but do not match the CRC/size. Bad: the request
-        // itself is malformed. Failed: the flash write failed. Anything else: wrong state.
-        const int code = has_word(msg, "mismatch") ? 422 :
-                         (std::strncmp(msg, "bad ", 4) == 0 || std::strncmp(msg, "usage", 5) == 0) ? 400 :
-                         has_word(msg, "failed") ? 500 : 409;
-        send_rpc_reply(req_id, code, msg);
-        return;
-    }
-    char data[400];                   // text is at most 160 bytes; JSON escapes at most 2x
-    StrBuf sb{data, sizeof data};
-    sb.puts("{\"text\":");
-    sb.put_json_str(text);
-    sb.put('}');
-    send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
-}
-
-// applet install-begin|install-chunk|install-end|install-abort. The rpc applet runs the
-// console's file transfer (!PUT, !D, !END, !ABORT) into apps/<name>.app or .json.
-void handle_install_rpc(etl::string_view req_id, etl::string_view action, etl::string_view params) noexcept
-{
-    const RpcApiV1* rpc = rpc_api();
-    if (!rpc) {
-        send_rpc_reply(req_id, 503, "rpc applet is not running");
-        return;
-    }
-
-    char line[320];
-    StrBuf lb{line, sizeof line};
-    if (action == "install-begin") {
-        etl::string_view name_sv, file_sv, crc_sv;
-        int64_t size = 0;
-        if (!json_get_string(params, "name", name_sv) || !valid_applet_name(name_sv)) {
-            send_rpc_reply(req_id, 400, "invalid applet name");
-            return;
-        }
-        if (!json_get_string(params, "file", file_sv) || (file_sv != "app" && file_sv != "json")) {
-            send_rpc_reply(req_id, 400, "file must be app or json");
-            return;
-        }
-        if (!json_get_int(params, "size", size) || size <= 0 || size > 65536) {
-            send_rpc_reply(req_id, 400, "bad size");
-            return;
-        }
-        if (!json_get_string(params, "crc32", crc_sv) || crc_sv.empty() || crc_sv.size() > 8) {
-            send_rpc_reply(req_id, 400, "bad crc32");
-            return;
-        }
-        char name[16];
-        std::memcpy(name, name_sv.data(), name_sv.size());
-        name[name_sv.size()] = '\0';
-        if (std::strcmp(name, "iot") == 0) {
-            send_rpc_reply(req_id, 409, "cannot install iot over RPC");
-            return;
-        }
-        if (g_k->applet->state(name) == KERNEL_APP_RUNNING) {
-            send_rpc_reply(req_id, 409, "stop applet before install");
-            return;
-        }
-        lb.puts("!PUT flash apps/");
-        lb.puts(name);
-        lb.puts(file_sv == "app" ? ".app " : ".json ");
-        lb.put_i64(size);
-        lb.put(' ');
-        lb.put_sv(crc_sv);
-    } else if (action == "install-chunk") {
-        int64_t seq = -1;
-        etl::string_view crc_sv, data_sv;
-        if (!json_get_int(params, "seq", seq) || seq < 0 || seq > 0xFFFFFFFFLL) {
-            send_rpc_reply(req_id, 400, "bad seq");
-            return;
-        }
-        if (!json_get_string(params, "crc32", crc_sv) || crc_sv.empty() || crc_sv.size() > 8) {
-            send_rpc_reply(req_id, 400, "bad crc32");
-            return;
-        }
-        if (!json_get_string(params, "data", data_sv) || data_sv.empty() || data_sv.size() > 256) {
-            send_rpc_reply(req_id, 400, "bad data");
-            return;
-        }
-        lb.puts("!D ");
-        lb.put_i64(seq);
-        lb.put(' ');
-        lb.put_sv(crc_sv);
-        lb.put(' ');
-        lb.put_sv(data_sv);
-    } else if (action == "install-end") {
-        lb.puts("!END");
-    } else {
-        lb.puts("!ABORT");
-    }
-
-    char text[160];
-    if (rpc->transfer(line, text, sizeof text) != 0) {
-        send_rpc_reply(req_id, 400, "bad transfer line");
-        return;
-    }
-    reply_console_text(req_id, text);
+    send_rpc_reply(req_id, 501,
+                   "applets are built into firmware; update by flashing the core");
 }
 
 void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexcept
@@ -884,7 +775,7 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
         (void)json_get_string(params, "action", action);
         if (action == "install-begin" || action == "install-chunk" ||
             action == "install-end" || action == "install-abort") {
-            handle_install_rpc(req_id, action, params);
+            handle_install_rpc(req_id, action);
             return;
         }
 

@@ -1,15 +1,13 @@
 /**
  * @file rpc_applet.cpp
- * @brief Applet "rpc" (ABI 4): operator console and applet transfer over the IoT RPC.
+ * @brief Applet "rpc" (ABI 4): the operator console over the IoT RPC.
  *
- * `iot.app` forwards two kinds of RPC here:
- *   - `cmd {line}`: the console line protocol of uart.app, without the commands that
- *     stream data or reboot. Replies are the console replies.
- *   - `applet` `install-begin|install-chunk|install-end|install-abort`: the file transfer
- *     of the console (!PUT, !D, !END, !ABORT) for apps/<name>.app and apps/<name>.json.
+ * `iot` forwards `cmd {line}` here: the console line protocol of the built-in
+ * uart applet, without the commands that stream data or reboot. Replies are
+ * the console replies.
  *
- * Both go through the same kernel::UartLoader that backs uart.app, so CRC-32 checks,
- * sequence checks and the atomic write (LittleFS rename on !END) are the console's own.
+ * Commands go through the same kernel::UartLoader that backs `uart`, so the
+ * filtering and the reply text are the console's own.
  */
 
 #include <cstddef>
@@ -27,8 +25,6 @@ namespace {
 constexpr char     kSelf[]        = "rpc";
 constexpr size_t   kLineMax       = 300;     ///< Longest accepted line (the loader adds '!' and '\n').
 constexpr size_t   kReplyCap      = 512;     ///< Reply text kept from the loader.
-constexpr uint32_t kIdleTickMs    = 5000u;   ///< How often an unfinished transfer is checked.
-constexpr uint32_t kIdleAbortMs   = 30000u;  ///< A transfer with no line for this long is aborted.
 
 const KernelApi*        g_k             = nullptr;
 const KernelConsoleApi* g_console       = nullptr;
@@ -44,8 +40,6 @@ kernel::UartLoader*      g_loader = nullptr;
 
 char     g_reply[kReplyCap];
 size_t   g_reply_len     = 0;
-KernelTimerId g_idle_timer = 0;
-uint32_t g_last_line_ms  = 0;
 
 bool protected_from_console(const char* name) noexcept
 {
@@ -119,70 +113,6 @@ bool command_allowed(const char* line) noexcept
            std::strcmp(word, "STOP") == 0 || std::strcmp(word, "BOOT") == 0;
 }
 
-bool valid_name_char(char c) noexcept
-{
-    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
-}
-
-// "!PUT flash apps/<name>.app|json <size> <crc32>": the target must be an applet image or
-// manifest of an applet that is not running, and never the iot applet.
-bool put_allowed(const char* args) noexcept
-{
-    char tok[5][64];
-    size_t count = 0;
-    const char* p = args;
-    while (*p && count < 5) {
-        while (is_space(*p)) ++p;
-        if (!*p) break;
-        size_t n = 0;
-        while (p[n] && !is_space(p[n])) {
-            if (n + 1 >= sizeof tok[0]) return false;
-            tok[count][n] = p[n];
-            ++n;
-        }
-        tok[count][n] = '\0';
-        ++count;
-        p += n;
-    }
-    if (count != 4) return false;                                  // PUT flash path size crc
-    if (std::strcmp(tok[0], "flash") != 0) return false;           // flash only
-
-    const char* path = tok[1];
-    if (std::strncmp(path, "apps/", 5) != 0) return false;
-    const char* base = path + 5;
-    const size_t blen = std::strlen(base);
-    const char* dot = nullptr;                                     // the last '.' (no strrchr here)
-    for (size_t i = 0; i < blen; ++i) {
-        if (base[i] == '.') dot = base + i;
-    }
-    if (!dot) return false;
-    if (std::strcmp(dot, ".app") != 0 && std::strcmp(dot, ".json") != 0) return false;
-
-    const size_t nlen = static_cast<size_t>(dot - base);
-    if (nlen == 0 || nlen > 15) return false;
-    char name[16];
-    for (size_t i = 0; i < nlen; ++i) {
-        if (!valid_name_char(base[i])) return false;
-        name[i] = base[i];
-    }
-    name[nlen] = '\0';
-
-    if (std::strcmp(name, "iot") == 0) return false;               // never replaced over RPC
-    if (g_kernel_applet->state(name) == KERNEL_APP_RUNNING) return false;
-    return true;
-}
-
-// The `transfer` filter: the console's file-transfer lines, with the PUT target checked.
-bool transfer_allowed(const char* line) noexcept
-{
-    char word[8];
-    const char* rest = first_word(line, word, sizeof word);
-    if (!rest) return false;
-    if (std::strcmp(word, "PUT") == 0) return put_allowed(rest);
-    return std::strcmp(word, "D") == 0 || std::strcmp(word, "END") == 0 ||
-           std::strcmp(word, "ABORT") == 0;
-}
-
 void copy_reply(char* out, uint32_t cap, const char* text) noexcept
 {
     const size_t len = std::strlen(text);
@@ -206,7 +136,6 @@ int run_line(const char* line, char* out, uint32_t cap) noexcept
 
     g_reply_len = 0;
     g_reply[0]  = '\0';
-    g_last_line_ms = g_k->sys->now_ms();
     g_loader->feed(reinterpret_cast<const uint8_t*>(buf), n);
     copy_reply(out, cap, g_reply);
     return 0;
@@ -225,41 +154,16 @@ int rpc_exec(const char* line, char* out, uint32_t cap) noexcept
     return run_line(line, out, cap);
 }
 
-int rpc_transfer(const char* line, char* out, uint32_t cap) noexcept
-{
-    if (!g_loader || !line || !out || cap == 0) return -1;
-    out[0] = '\0';
-    if (std::strlen(line) == 0 || std::strlen(line) > kLineMax) return -1;
-
-    if (!transfer_allowed(line)) {
-        copy_reply(out, cap, "!ERR transfer line not allowed\n");
-        return 0;
-    }
-    return run_line(line, out, cap);
-}
-
-// A transfer whose sender went away must not keep apps/<name>.app open forever.
-void idle_tick(void*)
-{
-    if (!g_loader || !g_loader->transfer_active() || !g_k) return;
-    const uint32_t now = g_k->sys->now_ms();
-    if (now - g_last_line_ms < kIdleAbortMs) return;
-    static constexpr char kAbort[] = "!ABORT\n";
-    g_reply_len = 0;
-    g_loader->feed(reinterpret_cast<const uint8_t*>(kAbort), sizeof kAbort - 1);
-}
-
 const RpcApiV1 g_rpc_v1 = {
-    2u,
+    3u,
     rpc_exec,
-    rpc_transfer,
 };
 
 //--- AppletModule lifecycle ---
 
 int rpc_init(const KernelApi* k)
 {
-    if (!k || !k->console || !k->fs || !k->applet || !k->sys || !k->loop) return -1;
+    if (!k || !k->console || !k->fs || !k->applet || !k->sys) return -1;
 
     g_k             = k;
     g_console       = k->console;
@@ -274,22 +178,11 @@ int rpc_init(const KernelApi* k)
     h.fs     = k->fs;
     h.applet = &g_applet;
     g_loader->set_hooks(h);
-
-    g_idle_timer = k->loop->timer_add(kIdleTickMs, 1, idle_tick, nullptr);
-    if (g_idle_timer <= 0) return -2;
     return 0;
 }
 
 void rpc_deinit()
 {
-    if (g_k && g_idle_timer > 0) g_k->loop->timer_cancel(g_idle_timer);
-    g_idle_timer = 0;
-
-    if (g_loader && g_loader->transfer_active()) {
-        static constexpr char kAbort[] = "!ABORT\n";
-        g_reply_len = 0;
-        g_loader->feed(reinterpret_cast<const uint8_t*>(kAbort), sizeof kAbort - 1);
-    }
     g_loader        = nullptr;
     g_kernel_applet = nullptr;
     g_console       = nullptr;

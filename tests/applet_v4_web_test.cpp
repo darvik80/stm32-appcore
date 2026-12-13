@@ -15,6 +15,17 @@ extern const AppletModule kHostStoreModule;
 
 namespace {
 
+int host_module_start(const AppletModule* mod, void* ctx) noexcept
+{
+    if (!mod) return -1;
+    return mod->init ? mod->init(static_cast<const KernelApi*>(ctx)) : 0;
+}
+
+void host_module_stop(const AppletModule* mod, void*) noexcept
+{
+    if (mod && mod->deinit) mod->deinit();
+}
+
 class FakeNetDriver final : public kernel::NetDriver {
 public:
     bool        up       = true;
@@ -150,13 +161,13 @@ struct WebRig {
         kernel::ModuleLoader::Config cfg{};
         cfg.kernel_api = &kapi;
         cfg.loop       = &loop;
-        cfg.native_fn  = [](const char* name, void*) -> const AppletModule* {
-            if (std::strcmp(name, "http") == 0)  return &kHostHttpModule;
-            if (std::strcmp(name, "site") == 0)  return &kHostSiteModule;
-            if (std::strcmp(name, "store") == 0) return &kHostStoreModule;
-            return nullptr;
-        };
         loader.configure(cfg);
+
+        // Every module is firmware-resident; the loader only starts and stops it.
+        for (const AppletModule* mod : {&kHostHttpModule, &kHostSiteModule, &kHostStoreModule}) {
+            CHECK(loader.register_builtin_on_demand(mod, 0, host_module_start,
+                                                    host_module_stop, &kapi));
+        }
     }
 
     ~WebRig()

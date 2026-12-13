@@ -74,7 +74,7 @@ SECTIONS
 
   /* Core-coupled RAM (64 KiB, CPU-only: no DMA, no code fetch). Zeroed at
    * boot before static constructors run. Holds large non-DMA buffers so main
-   * SRAM stays free for the applet heap and DMA rings. Declared before .bss
+   * SRAM stays free for the runtime heap and DMA rings. Declared before .bss
    * so the lwIP pool sections below are claimed here, not by *(..bss*).
    *
    * The lwIP memp pools (PBUF_POOL and the PCB/TCP_SEG/ARP blocks) are

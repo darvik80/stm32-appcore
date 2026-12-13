@@ -1,19 +1,13 @@
 #include "kernel/module_loader.h"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
-#include "applet/applet_format.h"
-#include "applet/applet_link.h"
 #include "kernel/event_loop.h"
 
 namespace kernel {
 
 namespace {
-
-constexpr uint32_t kChunk      = 256u;
-constexpr uint32_t kRelocChunk = 32u;
 
 void set_text(char* dst, uint32_t cap, const char* s) noexcept
 {
@@ -21,42 +15,16 @@ void set_text(char* dst, uint32_t cap, const char* s) noexcept
     std::snprintf(dst, cap, "%s", s ? s : "");
 }
 
-bool check_v4_header(const AppletHeader& h, const char* expect_name,
-                     uint32_t max_mem, const char*& err_out) noexcept
+bool valid_name(const char* s) noexcept
 {
-    if (h.magic != APPLET_MAGIC) {
-        err_out = "not an applet image";
-        return false;
+    if (!s) return false;
+    size_t n = 0;
+    for (; s[n] != '\0'; ++n) {
+        const char c = s[n];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok || n + 1 >= ModuleLoader::kNameCap) return false;
     }
-    if (h.abi != KERNEL_ABI) {
-        err_out = "applet built for another ABI";
-        return false;
-    }
-    if (h.header_size != sizeof(AppletHeader)) {
-        err_out = "unexpected header size";
-        return false;
-    }
-
-    size_t i = 0;
-    while (i < APPLET_NAME_CAP && h.name[i] != '\0') ++i;
-    if (i == APPLET_NAME_CAP || !expect_name || std::strcmp(h.name, expect_name) != 0) {
-        err_out = "bad applet name";
-        return false;
-    }
-
-    if (h.image_size < sizeof(AppletModule) || h.mem_size < h.image_size) {
-        err_out = "image size inconsistent";
-        return false;
-    }
-    if (h.mem_size > max_mem) {
-        err_out = "image too large";
-        return false;
-    }
-    if (h.reloc_count > applet::max_relocs(h.image_size)) {
-        err_out = "relocation table invalid";
-        return false;
-    }
-    return true;
+    return n > 0;
 }
 
 } // namespace
@@ -69,13 +37,6 @@ ModuleLoader::ModuleLoader(const Config& cfg) noexcept
 ModuleLoader::~ModuleLoader()
 {
     unload_all();
-}
-
-void ModuleLoader::free_block(void* ptr) noexcept
-{
-    if (!ptr) return;
-    if (cfg_.free_fn) cfg_.free_fn(ptr);
-    else              std::free(ptr);
 }
 
 void ModuleLoader::notify(const char* name) noexcept
@@ -114,139 +75,11 @@ void ModuleLoader::release_deps(uint32_t deps_mask) noexcept
     }
 }
 
-bool ModuleLoader::load_binary(Slot& s, void*& out_block, uint32_t& out_mem,
-                               const AppletModule*& out_mod, KernelAppletState& failure,
-                               char* err, uint32_t err_cap) noexcept
-{
-    out_block = nullptr;
-    out_mem   = 0;
-    out_mod   = nullptr;
-    failure   = KERNEL_APP_MISSING;
-
-    if (!cfg_.store) {
-        set_text(err, err_cap, "no image store");
-        return false;
-    }
-
-    uint32_t total_size = 0;
-    if (!cfg_.store->open(s.name, total_size)) {
-        set_text(err, err_cap, "no image on flash");
-        return false;
-    }
-
-    failure = KERNEL_APP_FAILED;
-
-    AppletHeader h{};
-    if (total_size < sizeof h || !cfg_.store->read_at(0, &h, sizeof h)) {
-        cfg_.store->close();
-        set_text(err, err_cap, "image too short");
-        return false;
-    }
-
-    const char* hdr_err = nullptr;
-    if (!check_v4_header(h, s.name, kMaxImageMem, hdr_err)) {
-        cfg_.store->close();
-        set_text(err, err_cap, hdr_err);
-        return false;
-    }
-
-    const uint32_t expected_total = static_cast<uint32_t>(sizeof h) + h.image_size + 4u * h.reloc_count;
-    if (total_size < expected_total) {
-        cfg_.store->close();
-        set_text(err, err_cap, "image truncated");
-        return false;
-    }
-
-    void* const mem = cfg_.alloc_fn ? cfg_.alloc_fn(h.mem_size) : std::malloc(h.mem_size);
-    if (!mem) {
-        cfg_.store->close();
-        set_text(err, err_cap, "out of memory");
-        return false;
-    }
-
-    uint8_t* const dst = static_cast<uint8_t*>(mem);
-    uint32_t crc = 0xFFFFFFFFu;
-
-    for (uint32_t off = 0; off < h.image_size; ) {
-        uint32_t n = h.image_size - off;
-        if (n > kChunk) n = kChunk;
-        if (!cfg_.store->read_at(static_cast<uint32_t>(sizeof h) + off, dst + off, n)) {
-            cfg_.store->close();
-            free_block(mem);
-            set_text(err, err_cap, "flash read failed");
-            return false;
-        }
-        crc = applet::crc32_update(crc, dst + off, n);
-        off += n;
-    }
-
-    if (h.mem_size > h.image_size) {
-        std::memset(dst + h.image_size, 0, h.mem_size - h.image_size);
-    }
-
-    const uintptr_t base = reinterpret_cast<uintptr_t>(dst);
-    uint32_t offs[kRelocChunk];
-    for (uint32_t r = 0; r < h.reloc_count; ) {
-        uint32_t n = h.reloc_count - r;
-        if (n > kRelocChunk) n = kRelocChunk;
-        if (!cfg_.store->read_at(static_cast<uint32_t>(sizeof h) + h.image_size + 4u * r,
-                                 offs, 4u * n)) {
-            cfg_.store->close();
-            free_block(mem);
-            set_text(err, err_cap, "flash read failed");
-            return false;
-        }
-        crc = applet::crc32_update(crc, reinterpret_cast<const uint8_t*>(offs), 4u * n);
-        for (uint32_t i = 0; i < n; ++i) {
-            if (!applet::apply_reloc(dst, h.image_size, offs[i], base)) {
-                cfg_.store->close();
-                free_block(mem);
-                set_text(err, err_cap, "relocation out of bounds");
-                return false;
-            }
-        }
-        r += n;
-    }
-
-    cfg_.store->close();
-
-    if (~crc != h.image_crc32) {
-        free_block(mem);
-        set_text(err, err_cap, "CRC mismatch");
-        return false;
-    }
-
-#if defined(__arm__)
-    __asm__ volatile("dsb sy\nisb sy" ::: "memory");
-#endif
-
-    const auto* mod = reinterpret_cast<const AppletModule*>(dst);
-    if (mod->abi != KERNEL_ABI ||
-        !applet::in_block(reinterpret_cast<uintptr_t>(mod->name), base, h.mem_size, 1) ||
-        std::strcmp(mod->name, s.name) != 0) {
-        free_block(mem);
-        set_text(err, err_cap, "invalid module descriptor");
-        return false;
-    }
-    if (mod->dep_count > 0 &&
-        !applet::in_block(reinterpret_cast<uintptr_t>(mod->deps), base, h.mem_size,
-                          mod->dep_count * sizeof(const char*))) {
-        free_block(mem);
-        set_text(err, err_cap, "invalid dependency table");
-        return false;
-    }
-
-    out_block = mem;
-    out_mem   = h.mem_size;
-    out_mod   = mod;
-    return true;
-}
-
 bool ModuleLoader::ensure_loaded(const char* name, uint8_t depth, int& out_idx,
                                  char* err, uint32_t err_cap) noexcept
 {
     out_idx = -1;
-    if (!applet::valid_applet_name(name)) {
+    if (!valid_name(name)) {
         set_text(err, err_cap, "bad applet name");
         return false;
     }
@@ -255,9 +88,9 @@ bool ModuleLoader::ensure_loaded(const char* name, uint8_t depth, int& out_idx,
         return false;
     }
 
-    const int idx = ensure_slot(name);
+    const int idx = find_slot(name);
     if (idx < 0) {
-        set_text(err, err_cap, "applet table full");
+        set_text(err, err_cap, "component is not built in");
         return false;
     }
     Slot& s = slots_[idx];
@@ -265,24 +98,13 @@ bool ModuleLoader::ensure_loaded(const char* name, uint8_t depth, int& out_idx,
         out_idx = idx;
         return true;
     }
-    if (s.builtin) {
-        if (!s.activate) {
-            set_text(err, err_cap, "built-in component");
-            return false;
-        }
-        const int rc = s.activate(s.mod, s.hook_ctx);
-        if (rc != 0) {
-            std::snprintf(s.error, sizeof s.error, "init failed (%d)", rc);
-            s.state = KERNEL_APP_FAILED;
-            set_text(err, err_cap, s.error);
-            notify(s.name);
-            return false;
-        }
-        s.state    = KERNEL_APP_RUNNING;
-        s.error[0] = '\0';
-        out_idx    = idx;
-        notify(s.name);
-        return true;
+    if (!s.builtin) {
+        set_text(err, err_cap, "component is not built in");
+        return false;
+    }
+    if (!s.activate) {
+        set_text(err, err_cap, "built-in component");
+        return false;
     }
     if (s.loading) {
         set_text(err, err_cap, "cyclic dependency");
@@ -291,37 +113,17 @@ bool ModuleLoader::ensure_loaded(const char* name, uint8_t depth, int& out_idx,
 
     s.loading = true;
 
-    void*               block   = nullptr;
-    uint32_t            mem     = 0;
-    const AppletModule* mod     = nullptr;
-    KernelAppletState   failure = KERNEL_APP_MISSING;
-    char                why[48] = "";
-
-    bool ok = false;
-    if (cfg_.native_fn) {
-        mod = cfg_.native_fn(name, cfg_.native_ctx);
-        if (!mod) {
-            set_text(why, sizeof why, "no image on flash");
-            failure = KERNEL_APP_MISSING;
-        } else if (mod->abi != KERNEL_ABI || !mod->name || std::strcmp(mod->name, name) != 0) {
-            set_text(why, sizeof why, "applet built for another ABI");
-            failure = KERNEL_APP_FAILED;
-            mod = nullptr;
-        } else {
-            ok = true;
-        }
-    } else {
-        ok = load_binary(s, block, mem, mod, failure, why, sizeof why);
-    }
-
     uint32_t deps_mask = 0;
-    if (ok && mod->dep_count > 0 && mod->deps) {
-        for (uint32_t d = 0; d < mod->dep_count; ++d) {
-            const char* dep_name = mod->deps[d];
+    KernelAppletState failure = KERNEL_APP_FAILED;
+    char     why[48]   = "";
+    bool     ok        = true;
+
+    if (s.mod && s.mod->dep_count > 0 && s.mod->deps) {
+        for (uint32_t d = 0; d < s.mod->dep_count; ++d) {
             int dep_idx = -1;
-            if (!ensure_loaded(dep_name, static_cast<uint8_t>(depth + 1u),
+            if (!ensure_loaded(s.mod->deps[d], static_cast<uint8_t>(depth + 1u),
                                dep_idx, why, sizeof why)) {
-                ok = false;
+                ok      = false;
                 failure = KERNEL_APP_FAILED;
                 break;
             }
@@ -333,11 +135,11 @@ bool ModuleLoader::ensure_loaded(const char* name, uint8_t depth, int& out_idx,
         }
     }
 
-    if (ok && mod->init) {
-        const int rc = mod->init(cfg_.kernel_api);
+    if (ok) {
+        const int rc = s.activate(s.mod, s.hook_ctx);
         if (rc != 0) {
             std::snprintf(why, sizeof why, "init failed (%d)", rc);
-            ok = false;
+            ok      = false;
             failure = KERNEL_APP_FAILED;
         }
     }
@@ -346,10 +148,6 @@ bool ModuleLoader::ensure_loaded(const char* name, uint8_t depth, int& out_idx,
 
     if (!ok) {
         release_deps(deps_mask);
-        free_block(block);
-        s.block     = nullptr;
-        s.mem_bytes = 0;
-        s.mod       = nullptr;
         s.deps_mask = 0;
         s.state     = failure;
         set_text(s.error, sizeof s.error, why);
@@ -358,9 +156,6 @@ bool ModuleLoader::ensure_loaded(const char* name, uint8_t depth, int& out_idx,
         return false;
     }
 
-    s.block     = block;
-    s.mem_bytes = mem;
-    s.mod       = mod;
     s.deps_mask = deps_mask;
     s.state     = KERNEL_APP_RUNNING;
     s.error[0]  = '\0';
@@ -384,36 +179,23 @@ bool ModuleLoader::unload(const char* name, char* err, uint32_t err_cap) noexcep
     }
 
     Slot& s = slots_[idx];
-    if (s.builtin) {
-        if (!s.deactivate) {
-            set_text(err, err_cap, "built-in component");
-            return false;
-        }
-        if (s.refcount > 0) {
-            set_text(err, err_cap, "applet is in use by a dependent");
-            return false;
-        }
-        s.deactivate(s.mod, s.hook_ctx);
-        s.state    = KERNEL_APP_STOPPED;
-        s.error[0] = '\0';
-        notify(s.name);
-        return true;
+    if (!s.builtin) {
+        set_text(err, err_cap, "component is not built in");
+        return false;
+    }
+    if (!s.deactivate) {
+        set_text(err, err_cap, "built-in component");
+        return false;
     }
     if (s.refcount > 0) {
         set_text(err, err_cap, "applet is in use by a dependent");
         return false;
     }
 
-    if (s.mod && s.mod->deinit) {
-        s.mod->deinit();
-    }
+    s.deactivate(s.mod, s.hook_ctx);
 
     release_deps(s.deps_mask);
-    free_block(s.block);
 
-    s.block     = nullptr;
-    s.mem_bytes = 0;
-    s.mod       = nullptr;
     s.deps_mask = 0;
     s.state     = KERNEL_APP_STOPPED;
     s.error[0]  = '\0';
@@ -444,16 +226,9 @@ void* ModuleLoader::get_function(const char* applet_name, const char* func_name)
     return s.mod->get_function(func_name);
 }
 
-bool ModuleLoader::register_stopped(const char* name) noexcept
-{
-    if (!applet::valid_applet_name(name)) return false;
-    return ensure_slot(name) >= 0;
-}
-
 bool ModuleLoader::register_builtin(const AppletModule* mod, uint32_t mem_bytes) noexcept
 {
-    if (!mod || !mod->name || mod->abi != KERNEL_ABI ||
-        !applet::valid_applet_name(mod->name)) {
+    if (!mod || !mod->name || mod->abi != KERNEL_ABI || !valid_name(mod->name)) {
         return false;
     }
 
@@ -467,7 +242,6 @@ bool ModuleLoader::register_builtin(const AppletModule* mod, uint32_t mem_bytes)
     s.activate   = nullptr;
     s.deactivate = nullptr;
     s.hook_ctx   = nullptr;
-    s.block     = nullptr;
     s.mem_bytes = mem_bytes;
     s.mod       = mod;
     s.deps_mask = 0;
@@ -483,7 +257,7 @@ bool ModuleLoader::register_builtin_on_demand(const AppletModule* mod, uint32_t 
                                               void* ctx) noexcept
 {
     if (!mod || !mod->name || mod->abi != KERNEL_ABI || !on_start ||
-        !applet::valid_applet_name(mod->name)) {
+        !valid_name(mod->name)) {
         return false;
     }
 
@@ -497,7 +271,6 @@ bool ModuleLoader::register_builtin_on_demand(const AppletModule* mod, uint32_t 
     s.activate   = on_start;
     s.deactivate = on_stop;
     s.hook_ctx   = ctx;
-    s.block      = nullptr;
     s.mem_bytes  = mem_bytes;
     s.mod        = mod;
     s.deps_mask  = 0;
@@ -518,7 +291,6 @@ bool ModuleLoader::unregister_builtin(const char* name) noexcept
     s.activate   = nullptr;
     s.deactivate = nullptr;
     s.hook_ctx   = nullptr;
-    s.block     = nullptr;
     s.mem_bytes = 0;
     s.mod       = nullptr;
     s.deps_mask = 0;
@@ -543,12 +315,13 @@ bool ModuleLoader::info(uint32_t index, KernelAppletStatus* out) const noexcept
 
 void ModuleLoader::unload_all() noexcept
 {
-    // Unload in waves: dependents (refcount == 0) first until no running applets remain.
+    // Unload in waves: dependents (refcount == 0) first until no running
+    // on-demand component remains. Permanent components have no deactivate hook.
     bool progress = true;
     while (progress) {
         progress = false;
         for (uint32_t i = 0; i < slot_count_; ++i) {
-            if (slots_[i].state == KERNEL_APP_RUNNING && !slots_[i].builtin &&
+            if (slots_[i].state == KERNEL_APP_RUNNING && slots_[i].deactivate &&
                 slots_[i].refcount == 0) {
                 char err[32];
                 if (unload(slots_[i].name, err, sizeof err))

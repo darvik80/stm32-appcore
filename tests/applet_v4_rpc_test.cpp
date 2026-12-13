@@ -1,8 +1,7 @@
 /**
  * @file applet_v4_rpc_test.cpp
- * @brief Host tests for the `rpc` applet: the command filter of the `cmd` RPC, the transfer
- *        filter of the `transfer` entry (install over RPC), and the guard that keeps the
- *        console from unloading applets whose code is on the stack.
+ * @brief Host tests for the `rpc` applet: the command filter of the `cmd` RPC and the guard
+ *        that keeps the console from unloading applets whose code is on the stack.
  */
 
 #include <string>
@@ -73,13 +72,6 @@ struct Fixture {
         CHECK(rpc->exec(line, out, sizeof out) == 0);
         return out;
     }
-
-    std::string transfer(const char* line) const
-    {
-        char out[256] = {};
-        CHECK(rpc->transfer(line, out, sizeof out) == 0);
-        return out;
-    }
 };
 
 } // namespace
@@ -87,7 +79,7 @@ struct Fixture {
 TEST_CASE("rpc: export table is versioned and unknown names are rejected")
 {
     Fixture f;
-    CHECK(f.rpc->version == 2u);
+    CHECK(f.rpc->version == 3u);
     CHECK(kHostRpcModule.get_function("nope.v1") == nullptr);
 }
 
@@ -126,44 +118,6 @@ TEST_CASE("rpc: a word that only starts like an allowed command is refused")
     CHECK(f.run("STARTX rpc") == "!ERR command not allowed over RPC\n");
 }
 
-TEST_CASE("rpc: transfer accepts PUT into apps/<name>.app|json and the rest of the transfer")
-{
-    Fixture f;
-    // The fixture has no fs write functions, so an accepted PUT reaches the loader and
-    // fails there. That is the proof the filter let it through.
-    CHECK(f.transfer("PUT flash apps/store.app 10 00000000") == "!ERR fs unavailable\n");
-    CHECK(f.transfer("!PUT flash apps/site.json 10 00000000") == "!ERR fs unavailable\n");
-    CHECK(f.transfer("D 0 00000000 AAAA") == "!ERR no active transfer\n");
-    CHECK(f.transfer("END") == "!ERR no active transfer\n");
-    CHECK(f.transfer("ABORT") == "!OK ABORTED\n");
-}
-
-TEST_CASE("rpc: transfer refuses PUT outside apps/, bad names, iot and running applets")
-{
-    Fixture f;
-    const char* refused[] = {
-        "PUT sd apps/store.app 10 00000000",       // sd is not allowed
-        "PUT flash cfg/store.json 10 00000000",    // only apps/
-        "PUT flash apps/../x.app 10 00000000",     // no path tricks
-        "PUT flash apps/a/b.app 10 00000000",
-        "PUT flash apps/store.exe 10 00000000",    // only .app and .json
-        "PUT flash apps/Store.app 10 00000000",    // lowercase names
-        "PUT flash apps/.app 10 00000000",         // empty name
-        "PUT flash apps/iot.app 10 00000000",      // iot is never replaced over RPC
-        "PUT flash apps/iot.json 10 00000000",
-        "PUT flash apps/live.app 10 00000000",     // running applet: stop it first
-        "PUT flash apps/store.app 10",             // too few fields
-        "PUT flash apps/store.app 10 00000000 x",  // too many fields
-        "PUT flash apps/abcdefghijklmnopq.app 10 00000000",   // name longer than 15
-        "PING", "APPS", "RM flash apps/store.app", "REBOOT", "START store", "STOP store",
-    };
-    for (const char* line : refused) {
-        CAPTURE(line);
-        CHECK(f.transfer(line) == "!ERR transfer line not allowed\n");
-    }
-    CHECK(g_unloaded.empty());
-}
-
 TEST_CASE("rpc: applets on the call stack cannot be stopped from the console")
 {
     Fixture f;
@@ -198,6 +152,4 @@ TEST_CASE("rpc: bad input is reported as -1, not as a console reply")
     const std::string too_long(301, 'A');
     CHECK(f.rpc->exec(too_long.c_str(), out, sizeof out) == -1);
     CHECK(f.rpc->exec("PING", nullptr, 0) == -1);
-    CHECK(f.rpc->transfer(nullptr, out, sizeof out) == -1);
-    CHECK(f.rpc->transfer(too_long.c_str(), out, sizeof out) == -1);
 }

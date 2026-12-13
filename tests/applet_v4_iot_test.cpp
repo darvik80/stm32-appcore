@@ -30,6 +30,22 @@ extern const AppletModule kHostSiteModule;
 
 namespace {
 
+int host_module_start(const AppletModule* mod, void* ctx) noexcept
+{
+    if (!mod) return -1;
+    return mod->init ? mod->init(static_cast<const KernelApi*>(ctx)) : 0;
+}
+
+void host_module_stop(const AppletModule* mod, void*) noexcept
+{
+    if (mod && mod->deinit) mod->deinit();
+}
+
+// Slots for applet names whose host modules are not part of this test binary.
+const AppletModule kStubRpc   = {KERNEL_ABI, "rpc",   1, nullptr, 0, nullptr, nullptr, nullptr};
+const AppletModule kStubStore = {KERNEL_ABI, "store", 1, nullptr, 0, nullptr, nullptr, nullptr};
+const AppletModule kStubUart  = {KERNEL_ABI, "uart",  1, nullptr, 0, nullptr, nullptr, nullptr};
+
 struct FakePacket {
     uint8_t              conn_id;
     std::vector<uint8_t> data;
@@ -243,15 +259,14 @@ struct IotTestHost {
         kernel::ModuleLoader::Config mc{};
         mc.kernel_api = &root_api;
         mc.loop       = &loop;
-        mc.native_fn = [](const char* name, void*) -> const AppletModule* {
-            if (std::strcmp(name, "coap") == 0) return &kHostCoapModule;
-            if (std::strcmp(name, "mqtt") == 0) return &kHostMqttModule;
-            if (std::strcmp(name, "iot")  == 0) return &kHostIotModule;
-            if (std::strcmp(name, "http") == 0) return &kHostHttpModule;
-            if (std::strcmp(name, "site") == 0) return &kHostSiteModule;
-            return nullptr;
-        };
         loader.configure(mc);
+
+        // Every module is firmware-resident; the loader only starts and stops it.
+        for (const AppletModule* mod : {&kHostCoapModule, &kHostMqttModule, &kHostIotModule,
+                                        &kHostHttpModule, &kHostSiteModule}) {
+            CHECK(loader.register_builtin_on_demand(mod, 0, host_module_start,
+                                                    host_module_stop, &root_api));
+        }
     }
 
     ~IotTestHost()
@@ -822,8 +837,9 @@ TEST_CASE("transport.set saves the choice and a later iot start keeps it") {
 
 TEST_CASE("applet list with 8+ applets and rpc-list are not truncated") {
     IotTestHost h;
-    for (const char* name : {"coap", "http", "iot", "mqtt", "rpc", "site", "store", "uart"}) {
-        CHECK(h.loader.register_stopped(name));
+    for (const AppletModule* mod : {&kStubRpc, &kStubStore, &kStubUart}) {
+        CHECK(h.loader.register_builtin_on_demand(mod, 0, host_module_start,
+                                                  host_module_stop, &h.root_api));
     }
     char err[64] = {};
     REQUIRE(h.loader.load("mqtt", err, sizeof err));

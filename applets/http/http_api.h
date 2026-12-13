@@ -27,7 +27,7 @@ typedef int32_t HttpHandlerId;    ///< >0 valid id, <=0 error.
 typedef struct HttpRequest {
     HttpConnId  conn;
     const char* method;           ///< "GET", "PUT", "POST", ...
-    const char* path;             ///< Request target without query string, e.g. "/flash/apps/site.app".
+    const char* path;             ///< Request target without query string, e.g. "/flash/site/index.html".
     uint32_t    content_length;   ///< Content-Length header value (0 when absent).
     const char* upload_token;     ///< X-Upload-Token header ("" when absent). Secret: do not log.
     const char* forwarded_host;   ///< X-Forwarded-Host header ("" when absent).

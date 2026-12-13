@@ -24,7 +24,7 @@ struct Record {
     uint32_t magic;            ///< kMagic when the record is valid.
     uint32_t unhealthy_boots;  ///< Boots since the last healthy run.
     uint32_t safe_mode;        ///< 1 = sticky safe mode.
-    uint32_t uart_loading;     ///< 1 while uart.app is loading; if still 1 on reset, skip uart once.
+    uint32_t uart_loading;     ///< 1 while uart is starting; if still 1 on reset, skip uart once.
 };
 
 /** @brief Reset the record when its magic is missing (cold power-up or corrupted RAM). */
@@ -42,8 +42,8 @@ inline void normalize(Record& r) noexcept
  * @brief Account for one reset. Returns true when this boot must run in safe mode.
  *
  * Enters sticky safe mode on the boot after kMaxUnhealthyBoots unhealthy boots.
- * If @p r.uart_loading was left set by a crash during uart.app init, clears it
- * and sets @p *skip_uart = true so this boot skips uart.app (leaving HTTP store up).
+ * If @p r.uart_loading was left set by a crash during uart init, clears it
+ * and sets @p *skip_uart = true so this boot skips uart (leaving HTTP store up).
  */
 inline bool on_boot(Record& r, bool* skip_uart = nullptr) noexcept
 {
@@ -61,7 +61,7 @@ inline bool on_boot(Record& r, bool* skip_uart = nullptr) noexcept
     return r.safe_mode != 0;
 }
 
-/** @brief Mark the start/end of uart.app loading in BKPSRAM. */
+/** @brief Mark the start/end of uart startup in BKPSRAM. */
 inline void set_uart_loading(Record& r, bool loading) noexcept
 {
     normalize(r);

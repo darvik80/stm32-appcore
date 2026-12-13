@@ -18,6 +18,10 @@
 #include "applet_util.h"
 #include "kernel/kernel_api.h"
 #include "kernel/uart_loader.h"
+#include "service/lua_config.h"
+#if LUA_SUPPORT
+#include "service/lua_service.h"
+#endif
 
 namespace {
 
@@ -152,6 +156,9 @@ int mod_init(const KernelApi* k)
     h.reboot    = reboot_hook;
     h.boot      = boot_hook;
     h.wifi      = k->netctl ? wifi_hook : nullptr;
+#if LUA_SUPPORT
+    h.lua       = lua_console_command;
+#endif
     h.fs        = k->fs;
     h.applet    = &g_applet;
     g_loader->set_hooks(h);

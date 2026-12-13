@@ -121,19 +121,33 @@ else()
 endif()
 
 #------------------------------------------------------------------------------
+# Lua 5.4 scripting service. On by default; turning it off drops the
+# interpreter, its 24 KiB arena and the float-printf/libm additions.
+#------------------------------------------------------------------------------
+option(LUA_SUPPORT "Build the Lua scripting service (!LUA)" ON)
+
+#------------------------------------------------------------------------------
+# Optional resident applets. Both are plain components on top of http; dropping
+# one removes its routes and its entry from the loader table, so autostart and
+# the console list skip it automatically.
+#------------------------------------------------------------------------------
+option(STORE_SUPPORT "Build the upload/format applet (PUT /flash, POST /format)" ON)
+option(SITE_SUPPORT "Build the static site applet (GET / from /flash/site/)" ON)
+
+#------------------------------------------------------------------------------
 # Target: scmRTOS microkernel (two threads, ABI 4)
 #
 #   prio 0 net-driver - lwIP 2.2 raw API (NO_SYS=1), sole owner of USART3, the
 #                       netlink UART to the ESP32-C3 L2 bridge, DHCP and DNS
 #   prio 1 app-loop   - cooperative EventLoop hosting every applet as a firmware-
-#                       resident component (uart, http, store, site, rpc, iot and
-#                       the coap/mqtt transports)
+#                       resident component (uart, http, rpc, iot, the optional
+#                       store/site and the coap/mqtt transports)
 #
 # All applets are linked into appcore and registered in the loader table, so the
-# console, autostart and RPC still see them under their applet names; code .app
-# images are built only for older kernels. Zero application protocols live in a
-# separate image: the kernel provides drivers, LittleFS, mbedTLS crypto, NetMux,
-# ModuleLoader, EventLoop and the lwIP stack via KernelApi (ABI 4).
+# console, autostart and RPC see them under their applet names. No application
+# protocol lives in a separate image: the kernel provides drivers, LittleFS,
+# mbedTLS crypto, NetMux, ModuleLoader, EventLoop and the lwIP stack via
+# KernelApi (ABI 4).
 #------------------------------------------------------------------------------
 add_executable(appcore
   src/board/startup.c
@@ -175,26 +189,50 @@ add_executable(appcore
   src/service/applet_component.cpp
   ${REPO_ROOT}/applets/uart/uart_applet.cpp
   ${REPO_ROOT}/applets/http/http_applet.cpp
-  ${REPO_ROOT}/applets/store/store_applet.cpp
-  ${REPO_ROOT}/applets/site/site_applet.cpp
   ${REPO_ROOT}/applets/rpc/rpc_applet.cpp
   ${REPO_ROOT}/applets/iot/iot_applet.cpp
   ${REPO_ROOT}/applets/coap/coap_applet.cpp
   ${REPO_ROOT}/applets/mqtt/mqtt_applet.cpp
 )
+
+if(LUA_SUPPORT)
+  target_sources(appcore PRIVATE src/service/lua_pool.cpp src/service/lua_service.cpp)
+  target_compile_definitions(appcore PRIVATE LUA_SUPPORT=1)
+  include(${REPO_ROOT}/cmake/lua.cmake)
+  appcore_add_lua(appcore)
+  # Lua formats floats through snprintf; newlib-nano needs the float variant.
+  target_link_options(appcore PRIVATE -u _printf_float)
+  target_link_libraries(appcore PRIVATE m)
+else()
+  target_compile_definitions(appcore PRIVATE LUA_SUPPORT=0)
+endif()
+
+if(STORE_SUPPORT)
+  target_sources(appcore PRIVATE ${REPO_ROOT}/applets/store/store_applet.cpp)
+  set_source_files_properties(${REPO_ROOT}/applets/store/store_applet.cpp PROPERTIES
+    COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=store_applet_info)
+  target_compile_definitions(appcore PRIVATE STORE_SUPPORT=1)
+else()
+  target_compile_definitions(appcore PRIVATE STORE_SUPPORT=0)
+endif()
+
+if(SITE_SUPPORT)
+  target_sources(appcore PRIVATE ${REPO_ROOT}/applets/site/site_applet.cpp)
+  set_source_files_properties(${REPO_ROOT}/applets/site/site_applet.cpp PROPERTIES
+    COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=site_applet_info)
+  target_compile_definitions(appcore PRIVATE SITE_SUPPORT=1)
+else()
+  target_compile_definitions(appcore PRIVATE SITE_SUPPORT=0)
+endif()
+
 configure_fw_target(appcore)
 
-# Every applet is a firmware-resident component: the descriptor symbols differ
-# from the applet-image symbols (applet_info) so both builds coexist while the
-# .app files stay installable for older kernels.
+# Every applet is a firmware-resident component. The descriptor symbol differs
+# from the applet-image symbol (applet_info) so both source layouts can coexist.
 set_source_files_properties(${REPO_ROOT}/applets/uart/uart_applet.cpp PROPERTIES
   COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=uart_applet_info)
 set_source_files_properties(${REPO_ROOT}/applets/http/http_applet.cpp PROPERTIES
   COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=http_applet_info)
-set_source_files_properties(${REPO_ROOT}/applets/store/store_applet.cpp PROPERTIES
-  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=store_applet_info)
-set_source_files_properties(${REPO_ROOT}/applets/site/site_applet.cpp PROPERTIES
-  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=site_applet_info)
 set_source_files_properties(${REPO_ROOT}/applets/rpc/rpc_applet.cpp PROPERTIES
   COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=rpc_applet_info)
 set_source_files_properties(${REPO_ROOT}/applets/iot/iot_applet.cpp PROPERTIES
@@ -212,41 +250,6 @@ if(SDCARD_SUPPORT)
 else()
   target_compile_definitions(appcore PRIVATE SDCARD_SUPPORT=0)
 endif()
-
-#------------------------------------------------------------------------------
-# Applet images: relocatable programs for older kernels that still load applets
-# from flash. This firmware links every applet into appcore instead, but keeps
-# building the images so an installation can be downgraded or migrated.
-# tools/build_applet.py builds each applets/<name>/<name>_applet.cpp into
-# build/apps/<name>.app; tools/publish_apps.py stores them on the on-board flash
-# under /flash/apps/. Target: `applets`.
-#------------------------------------------------------------------------------
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(APPLET_IMAGE_DIR ${CMAKE_BINARY_DIR}/apps)
-file(GLOB APPLET_MAIN_SOURCES CONFIGURE_DEPENDS ${REPO_ROOT}/applets/*/*_applet.cpp)
-set(APPLET_IMAGES "")
-foreach(_applet_src ${APPLET_MAIN_SOURCES})
-  get_filename_component(_applet_dir ${_applet_src} DIRECTORY)
-  get_filename_component(_applet_name ${_applet_dir} NAME)
-  list(APPEND APPLET_IMAGES ${APPLET_IMAGE_DIR}/${_applet_name}.app)
-endforeach()
-file(GLOB_RECURSE APPLET_SOURCES CONFIGURE_DEPENDS ${REPO_ROOT}/applets/*)
-add_custom_command(
-  OUTPUT ${APPLET_IMAGES}
-  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/tools/build_applet.py
-          --cxx ${CMAKE_CXX_COMPILER}
-          --out ${APPLET_IMAGE_DIR}
-  DEPENDS ${REPO_ROOT}/tools/build_applet.py ${APPLET_SOURCES}
-          ${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/kernel_api.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/uart_loader.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/uart_loader.cpp
-  COMMENT "Building applet images (build/apps/*.app)"
-  VERBATIM
-)
-add_custom_target(applets DEPENDS ${APPLET_IMAGES})
-
-# The images stay installable for older kernels; this firmware ignores them
-# because every applet name is already served by a resident component.
 
 #------------------------------------------------------------------------------
 # mbedTLS 3.6 (third_party/mbedtls): DTLS 1.2 PSK for CoAPS (:5684) and

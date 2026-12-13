@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""Upload applets or files directly to the STM32 board over UART (USART2) or ST-Link SWD.
+"""Upload files directly to the STM32 board over UART (USART2) or ST-Link SWD.
 
 Uses the line-based ASCII+Base64+CRC32 protocol handled by firmware/src/kernel/uart_loader.cpp.
-Zero network applets are needed on the board — suitable for bootstrapping a blank flash or
+Zero network services are needed on the board — suitable for bootstrapping a blank flash or
 recovering after an ABI bump.
 
 Examples:
     python tools/uart_upload.py COM3 ping
     python tools/uart_upload.py swd ping
-    python tools/uart_upload.py swd put-apps firmware/build/debug/apps
+    python tools/uart_upload.py COM3 put site/index.html.gz site/index.html.gz
     python tools/uart_upload.py swd start http
-    python tools/uart_upload.py COM3 put firmware/build/debug/apps/http.app apps/http.app
 """
 
 from __future__ import annotations
@@ -291,9 +290,6 @@ def main() -> int:
     p_put.add_argument("remote")
     p_put.add_argument("--volume", choices=["flash", "sd"], default="flash")
 
-    p_apps_dir = sub.add_parser("put-apps")
-    p_apps_dir.add_argument("dir", type=pathlib.Path, default=pathlib.Path("firmware/build/debug/apps"), nargs="?")
-
     p_rm = sub.add_parser("rm")
     p_rm.add_argument("remote")
     p_rm.add_argument("--volume", choices=["flash", "sd"], default="flash")
@@ -323,13 +319,6 @@ def main() -> int:
             print(send_cmd(link, f"!LS {args.volume}{suffix}"))
         elif args.cmd == "put":
             upload_file(link, args.volume, args.remote, args.local.read_bytes())
-        elif args.cmd == "put-apps":
-            files = sorted(args.dir.glob("*.app")) + sorted(args.dir.glob("*.json"))
-            if not files:
-                print(f"no .app files in {args.dir}", file=sys.stderr)
-                return 1
-            for f in files:
-                upload_file(link, "flash", f"apps/{f.name}", f.read_bytes())
         elif args.cmd == "rm":
             print(send_cmd(link, f"!RM {args.volume} {args.remote}"))
         elif args.cmd == "apps":

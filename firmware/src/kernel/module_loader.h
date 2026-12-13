@@ -3,42 +3,21 @@
 
 /**
  * @file module_loader.h
- * @brief DLL-style applet loader for ABI 4 (AppletModule + KernelApi).
+ * @brief Lifecycle table for firmware-resident applet components.
  *
- * Loads relocatable `.app` images on demand into heap memory, checks CRC-32 and
- * header invariants, applies R_ARM_ABS32 relocations, recursively loads declared
- * dependencies with cycle detection and refcounting, and invokes `init(kernel)`.
- *
- * Zero applets are baked into the firmware. Image bytes are pulled through an
- * abstract `ImageStore` (on-board LittleFS on MCU; in-memory map in host tests).
+ * Every applet is linked into appcore; the loader keeps only names, states,
+ * declared dependencies and the on-demand start/stop hooks. No image is read,
+ * relocated or allocated, and no applet code is loaded at run time.
  */
 
 #include <cstddef>
 #include <cstdint>
 
-#include "applet/applet_abi.h"
 #include "kernel/kernel_api.h"
 
 namespace kernel {
 
 class EventLoop;
-
-/** @brief Abstract source of `.app` binary images (e.g. /flash/apps/<name>.app). */
-class ImageStore {
-public:
-    virtual ~ImageStore() = default;
-    virtual bool open(const char* name, uint32_t& total_size) = 0;
-    virtual bool read_at(uint32_t off, void* dst, uint32_t len) = 0;
-    virtual void close() = 0;
-};
-
-/**
- * @brief Optional hook for host-native testing without ARM machine code.
- *
- * When set, instead of executing relocated ARM bytes from the `.app` image, the
- * loader asks this callback for a host-compiled `const AppletModule*` by name.
- */
-using NativeModuleFn = const AppletModule* (*)(const char* name, void* ctx);
 
 /** @brief Starts an on-demand built-in; the loader calls it from load(). */
 using BuiltinActivateFn   = int  (*)(const AppletModule* mod, void* ctx) noexcept;
@@ -48,18 +27,13 @@ using BuiltinDeactivateFn = void (*)(const AppletModule* mod, void* ctx) noexcep
 
 class ModuleLoader {
 public:
-    static constexpr uint32_t kMaxSlots    = 12;
-    static constexpr uint32_t kMaxImageMem = 32u * 1024u;
-    static constexpr uint8_t  kMaxDepth    = 6;
+    static constexpr uint32_t kMaxSlots = 12;
+    static constexpr uint8_t  kMaxDepth = 6;
+    static constexpr size_t   kNameCap  = 16;   ///< Longest applet name, including the NUL.
 
     struct Config {
-        ImageStore*       store      = nullptr;
-        const KernelApi*  kernel_api = nullptr;
-        EventLoop*        loop       = nullptr;
-        void*           (*alloc_fn)(size_t) = nullptr;
-        void            (*free_fn)(void*)   = nullptr;
-        NativeModuleFn    native_fn  = nullptr;   ///< Host-test override; nullptr on MCU.
-        void*             native_ctx = nullptr;
+        const KernelApi* kernel_api = nullptr;
+        EventLoop*       loop       = nullptr;
     };
 
     ModuleLoader() noexcept = default;
@@ -71,10 +45,10 @@ public:
 
     void configure(const Config& cfg) noexcept { cfg_ = cfg; }
 
-    /** @brief Load and start @p name (and its declared dependencies). */
+    /** @brief Start @p name (and any declared dependencies that are not running). */
     bool load(const char* name, char* err, uint32_t err_cap) noexcept;
 
-    /** @brief Stop and unload @p name. Refused while other running applets depend on it. */
+    /** @brief Stop @p name. Refused while another running applet depends on it. */
     bool unload(const char* name, char* err, uint32_t err_cap) noexcept;
 
     /** @brief Current state of applet @p name. */
@@ -83,7 +57,7 @@ public:
     /** @brief Last error text recorded for @p name ("" when none). */
     const char* error(const char* name) const noexcept;
 
-    /** @brief DLL GetProcAddress: resolve an exported symbol from a running applet. */
+    /** @brief Resolve an exported symbol from a running applet. */
     void* get_function(const char* applet_name, const char* func_name) const noexcept;
 
     /** @brief Number of populated applet slots. */
@@ -93,17 +67,10 @@ public:
     bool info(uint32_t index, KernelAppletStatus* out) const noexcept;
 
     /**
-     * @brief Give an installed applet a stopped slot before its first load, so info/list/status
-     *        show it. Without this an applet appears only after it has been loaded since boot.
-     *        False when the name is invalid or the table is full.
-     */
-    bool register_stopped(const char* name) noexcept;
-
-    /**
      * @brief Expose a statically linked component under its applet name.
      *
      * The slot reports RUNNING so load(), state(), info() and get_function()
-     * resolve it like a loaded image; the component itself is owned by the
+     * resolve it like any other applet; the component itself is owned by the
      * caller. Refused when the name is already running.
      */
     bool register_builtin(const AppletModule* mod, uint32_t mem_bytes = 0) noexcept;
@@ -126,19 +93,21 @@ public:
      */
     bool unregister_builtin(const char* name) noexcept;
 
-    /** @brief Stop every running applet (in dependency-safe order) and free memory. */
+    /**
+     * @brief Stop every on-demand component (in dependency-safe order).
+     *        Permanent components without a deactivate hook are left running.
+     */
     void unload_all() noexcept;
 
 private:
     struct Slot {
-        char                name[APPLET_NAME_CAP]{};
+        char                name[kNameCap]{};
         KernelAppletState   state     = KERNEL_APP_STOPPED;
         bool                loading   = false;
-        bool                builtin   = false;     ///< Statically linked; image memory is ROM.
+        bool                builtin   = false;     ///< Statically linked component.
         BuiltinActivateFn   activate   = nullptr;  ///< On-demand builtin: start entry point.
         BuiltinDeactivateFn deactivate = nullptr;  ///< On-demand builtin: stop entry point.
         void*               hook_ctx   = nullptr;  ///< Owner passed to the hooks (e.g. AppletComponent).
-        void*               block     = nullptr;   ///< Heap allocation (nullptr in native test mode).
         uint32_t            mem_bytes = 0;
         const AppletModule* mod       = nullptr;
         uint32_t            deps_mask = 0;         ///< Bitmask of slots this applet holds a ref on.
@@ -150,11 +119,7 @@ private:
     int  ensure_slot(const char* name) noexcept;
     bool ensure_loaded(const char* name, uint8_t depth, int& out_idx,
                        char* err, uint32_t err_cap) noexcept;
-    bool load_binary(Slot& s, void*& out_block, uint32_t& out_mem,
-                     const AppletModule*& out_mod, KernelAppletState& failure,
-                     char* err, uint32_t err_cap) noexcept;
     void release_deps(uint32_t deps_mask) noexcept;
-    void free_block(void* ptr) noexcept;
     void notify(const char* name) noexcept;
 
     Config   cfg_{};

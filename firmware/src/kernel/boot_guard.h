@@ -22,13 +22,13 @@ bool begin() noexcept;
 /** @brief True when the current boot runs in safe mode. */
 bool safe_mode() noexcept;
 
-/** @brief True when the previous boot crashed while loading uart.app (skip uart this boot). */
+/** @brief True when the previous boot crashed during uart init (skip uart this boot). */
 bool skip_uart() noexcept;
 
-/** @brief Mark in BKPSRAM that uart.app is about to load (cleared by uart_load_end). */
+/** @brief Mark in BKPSRAM that uart is about to start (cleared by uart_load_end). */
 void uart_load_begin() noexcept;
 
-/** @brief Clear the uart_loading flag after uart.app init returns. */
+/** @brief Clear the uart_loading flag after uart init returns. */
 void uart_load_end() noexcept;
 
 /** @brief Mark the running system as healthy (clears the unhealthy-boot counter). */

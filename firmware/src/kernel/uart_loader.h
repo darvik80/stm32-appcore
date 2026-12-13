@@ -22,6 +22,7 @@
  *   !STOP <name>                            -> !OK
  *   !BOOT [normal|safe]                     -> !OK <mode status>
  *   !WIFI [status|connect|disconnect]       -> !OK <link and Wi-Fi state>
+ *   !LUA [run <path>|stop|status]           -> !OK <script/status result>
  *   !REBOOT                                 -> !OK
  *
  * Errors always reply "!ERR <reason>\n".
@@ -49,6 +50,8 @@ public:
         bool (*boot)(const char* arg, char* out, size_t cap, void* ctx) = nullptr;
         /// Peer link control for !WIFI. Writes a complete reply line into @p out.
         bool (*wifi)(const char* arg, char* out, size_t cap, void* ctx) = nullptr;
+        /// Lua control for !LUA. Writes a complete reply on success, a reason on failure.
+        bool (*lua)(const char* arg, char* out, size_t cap, void* ctx) = nullptr;
         const KernelFsApi*     fs     = nullptr;
         const KernelAppletApi* applet = nullptr;
         void*                  ctx    = nullptr;
@@ -81,6 +84,7 @@ private:
     void cmd_stop(char* args) noexcept;
     void cmd_boot(char* args) noexcept;
     void cmd_wifi(char* args) noexcept;
+    void cmd_lua(char* args) noexcept;
 
     void reply(const char* text) noexcept;
     void reply_err(const char* reason) noexcept;

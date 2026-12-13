@@ -14,20 +14,20 @@
 
 ## 1. Главное отличие: `kind = external`
 
-На STM32 апплеты собираются в прошивку (FLASH) и публикуются в таблице загрузчика как встроенные компоненты; платформа по-прежнему видит их как `kind = external`. `uart`, `http`, `store`, `site` — постоянные слоты, `iot`, `coap`, `mqtt`, `rpc` — слоты по требованию: `load()` активирует точку входа, `unload()` — `deinit`. Образы `.app` из `/flash/apps/` исполняются только для имён, которых нет в прошивке; для встроенных имён файл на флеше не используется.
+На STM32 апплеты собираются в прошивку (FLASH) и публикуются в таблице загрузчика как встроенные компоненты; платформа по-прежнему видит их как `kind = external`. `uart`, `http`, `store`, `site` — постоянные слоты, `iot`, `coap`, `mqtt`, `rpc` — слоты по требованию: `load()` активирует точку входа, `unload()` — `deinit`. Динамические `.app`-образы не загружаются и не исполняются: файлы `apps/*.app` на флеше на состав кода не влияют. Пользовательские сценарии — Lua через консоль `!LUA`, а не апплеты платформы.
 
 | Поле | STM32 |
 |---|---|
 | `kind` | всегда `"external"` |
 | `role` | `core` = `iot`; `transport` = `mqtt`/`coap`; остальное `normal` |
-| Install / Update | RPC `applet` `install-*` (чанки) → файл на `/flash`; для встроенных имён он не исполняется, обновление — только перепрошивкой ядра |
-| `update` action | `501 not implemented` (используйте `install-*`) |
+| Install / Update | RPC `applet` `install-*` принимается и отвечает `501` («applets are built into firmware; update by flashing the core»): устанавливать по сети нечего |
+| `update` action | `501 not implemented` |
 | `create` | `501 not implemented` |
-| `destroy` / `remove` | удаляет `.app` (+ `.json`); слот встроенного компонента не меняется |
+| `destroy` / `remove` | удаляет файлы `apps/<name>.app` и `.json`, если они есть (иначе `404 not installed`); слот встроенного компонента не меняется |
 | Desired `apps` | **не применяется** (локальный autostart.txt) |
 
 Список апплетов в образе поставки: `uart`, `http`, `store`, `site`, `iot`,
-`coap`, `mqtt`, `rpc` — все встроены. Отдельных `led` / `garland` / `lua` нет.
+`coap`, `mqtt`, `rpc` — все встроены. Отдельных апплетов `led` / `garland` / `lua` нет; Lua запускается только консольной командой `!LUA`.
 
 ---
 
@@ -104,9 +104,11 @@
 
 ### 3.5. `install-*`
 
-Как в embed §5.9 / прежнем STM32-контракте: `file=app|json`, чанки ≤192 B,
-нужен running `rpc`. Цель — `/flash/apps/<name>.{app,json}`. Нельзя ставить
-`iot` по RPC. Установка **не** меняет autostart (нужен отдельный `start`).
+Действия `install-begin` / `install-chunk` / `install-end` / `install-abort`
+принимаются для совместимости, но сразу возвращают `501` с текстом
+`applets are built into firmware; update by flashing the core`. Чанки не
+пишутся, цель `/flash/apps/<name>` не создаётся, `autostart` не меняется.
+Обновление любого апплета — только перепрошивка ядра.
 
 ---
 
@@ -127,7 +129,7 @@
 Без ветвления по семейству. Capability-based:
 
 * Switch transport при наличии `transport.available`.
-* Remove / Install — для `kind=external`; на STM32 образы встроенных имён не исполняются (только старые ядра).
+* Remove / Install — для `kind=external`; на STM32 `install-*` отвечает `501`, образы встроенных имён не исполняются.
 * Stop/Restart disabled для `role=core` и transport / `refs>0`.
 * Форма конфига только из `info.manifest.properties` → `config-set`.
 
@@ -140,5 +142,5 @@
 3. `stop mqtt|coap` → `409 use transport.set`; `transport.set` → hot-switch.
 4. Desired `apps` не поднимает апплеты после reboot.
 5. `config-set` для `iot` пишет `/flash/cfg/iot.json`; чужие ключи → 400.
-6. `install-*` пишет `.app`/`.json`; для встроенных имён он не меняет исполняемый код (нужна перепрошивка); `update` → 501.
+6. `install-*` → `501`; исполняемый код меняется только перепрошивкой; `update` → 501.
 7. Safe mode держит `iot` online.

@@ -3,20 +3,20 @@
 
 /**
  * @file kernel_api.h
- * @brief Binary interface (ABI 4) between the firmware microkernel and DLL-style applets.
+ * @brief Binary interface (ABI 4) between the microkernel and statically linked applets.
  *
  * The microkernel owns hardware drivers, filesystems, the network adapter, crypto/TLS,
- * configuration, the cooperative event loop and the module loader. It knows nothing about
- * HTTP, websites, CoAP, MQTT or IoT protocols.
+ * configuration, the cooperative event loop and the built-in component registry. It knows
+ * nothing about HTTP, websites, CoAP, MQTT or IoT protocols.
  *
- * Each applet is a relocatable image linked at address 0 whose entry point in section
- * `.applet_info` is an AppletModule:
+ * Every applet is linked into appcore. Its entry point in section `.applet_info` is an
+ * AppletModule registered at boot:
  *   - `init(const KernelApi*)` binds to kernel services and any dependent applets;
  *   - `deinit()` unregisters callbacks/handlers/timers before unload;
- *   - `get_function(name)` exposes the applet's own extended API (DLL-style) to other applets.
+ *   - `get_function(name)` exposes the applet's own extended API to other applets.
  *
- * All types are plain C with fixed-width integers so the kernel and applets compiled by
- * the same toolchain agree on ABI layout without linking against each other.
+ * The interface stays a plain C ABI so separately compiled modules and host tests agree
+ * on layout; the firmware never loads relocatable images at run time.
  */
 
 #include <stddef.h>
@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-/** @brief Microkernel / DLL applet ABI version. */
+/** @brief Microkernel / applet ABI version. */
 #define KERNEL_ABI 4u
 
 /** @brief Pack semantic version into uint32_t. */
@@ -308,7 +308,7 @@ typedef struct KernelCryptoApi {
 } KernelCryptoApi;
 
 //==============================================================================
-// 9. Applet / DLL Manager (KernelAppletApi)
+// 9. Applet / built-in component manager (KernelAppletApi)
 //==============================================================================
 
 typedef enum KernelAppletState {
@@ -334,7 +334,7 @@ typedef struct KernelAppletApi {
     int               (*unload)(const char* name, char* err, uint32_t err_cap);
     /** @brief Current state of applet @p name. */
     KernelAppletState (*state)(const char* name);
-    /** @brief Resolve an exported function or API table from a running applet (DLL GetProcAddress). */
+    /** @brief Resolve an exported function or API table from a running applet. */
     void*             (*get_function)(const char* applet_name, const char* func_name);
     /** @brief Number of known applet slots. */
     uint32_t          (*count)(void);
@@ -419,8 +419,8 @@ typedef struct KernelNetCtlApi {
 
 /**
  * Field order is part of the ABI: new tables are only appended, so applets built
- * against an older header keep working. `console` was appended for uart.app; an
- * applet that needs it must be loaded by firmware that provides it.
+ * against an older header keep working. `console` was appended for the built-in
+ * uart applet; an applet that needs it must run on firmware that provides it.
  */
 typedef struct KernelApi {
     uint32_t               abi;     ///< KERNEL_ABI
@@ -433,12 +433,12 @@ typedef struct KernelApi {
     const KernelNetApi*    net;
     const KernelCryptoApi* crypto;
     const KernelAppletApi* applet;
-    const KernelConsoleApi* console;   ///< Appended in ABI 4 (uart.app).
+    const KernelConsoleApi* console;   ///< Appended in ABI 4 (built-in uart applet).
     const KernelNetCtlApi* netctl;     ///< Appended in ABI 4 (peer status, Wi-Fi, OTA).
 } KernelApi;
 
 /**
- * @brief Entry table at the start of every ABI 4 applet image (section `.applet_info`).
+ * @brief Entry table of every statically linked ABI 4 applet (section `.applet_info`).
  */
 typedef struct AppletModule {
     uint32_t           abi;         ///< Must equal KERNEL_ABI.

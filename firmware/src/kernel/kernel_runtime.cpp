@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "applet_config.h"
 #include "board/board.h"
 #include "kernel/boot_guard.h"
 #include "kernel/kernel_crypto.h"
@@ -63,13 +64,26 @@ size_t swd_rx_read(uint8_t* dst, size_t cap) noexcept
     return n;
 }
 
-constexpr char kAppDir[]        = "apps/";
-constexpr char kAppSuffix[]     = ".app";
 constexpr char kAutostartPath[] = "apps/autostart.txt";
-const char* const kDefaultApps[] = {"uart", "http", "store", "site", "iot"};
-/// Recovery set for safe mode: console, HTTP upload path (store pulls in http) and iot so the
+const char* const kDefaultApps[] = {
+    "uart", "http",
+#if STORE_SUPPORT
+    "store",
+#endif
+#if SITE_SUPPORT
+    "site",
+#endif
+    "iot",
+};
+/// Recovery set for safe mode: console, HTTP upload path (store, when built) and iot so the
 /// device stays reachable from the platform. Transports (coap/mqtt) are attached by iot itself.
-const char* const kSafeApps[]    = {"uart", "http", "store", "iot"};
+const char* const kSafeApps[] = {
+    "uart", "http",
+#if STORE_SUPPORT
+    "store",
+#endif
+    "iot",
+};
 
 BoardCallbacks g_cb{};
 kernel::rtos::Mutex g_fs_mutex;
@@ -133,38 +147,6 @@ LfsVolume* vol_of(KernelVolume v) noexcept
 #endif
     return nullptr;
 }
-
-class FlashImageStore final : public ImageStore {
-public:
-    bool open(const char* name, uint32_t& total_size) override
-    {
-        g_fs_mutex.lock();
-        if (!flashfs::mounted()) {
-            g_fs_mutex.unlock();
-            return false;
-        }
-        char path[sizeof(kAppDir) + APPLET_NAME_CAP + sizeof(kAppSuffix)];
-        std::snprintf(path, sizeof path, "%s%s%s", kAppDir, name, kAppSuffix);
-        if (!flashfs::volume().open_read(path, total_size)) {
-            g_fs_mutex.unlock();
-            return false;
-        }
-        return true;
-    }
-
-    bool read_at(uint32_t off, void* dst, uint32_t len) override
-    {
-        return flashfs::volume().read_at(off, dst, len) == static_cast<int>(len);
-    }
-
-    void close() override
-    {
-        flashfs::volume().close_read();
-        g_fs_mutex.unlock();
-    }
-};
-
-FlashImageStore g_image_store;
 
 //--- KernelLogApi bridge ---
 
@@ -477,9 +459,8 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     };
     g_root_api.netctl = &g_netctl_api;
 
-    // 13. ModuleLoader (every applet is a resident builtin; images serve older kernels)
+    // 13. ModuleLoader (every applet is a resident builtin)
     ModuleLoader::Config mcfg{};
-    mcfg.store      = &g_image_store;
     mcfg.kernel_api = &g_root_api;
     mcfg.loop       = &g_loop;
     g_loader.configure(mcfg);
@@ -523,34 +504,12 @@ void load_names(const char* const* names, size_t count, const char* why) noexcep
 
 } // namespace
 
-/// Every apps/<name>.app on flash gets a stopped slot, so applet list, status and !APPS show all
-/// installed applets, not only the ones loaded since boot.
-int register_installed_cb(const char* name, uint32_t, int is_dir, void*)
-{
-    if (is_dir) return 1;
-    const size_t n = std::strlen(name);
-    if (n <= 4 || std::strcmp(name + n - 4, ".app") != 0) return 1;
-    if (n - 4 >= APPLET_NAME_CAP) return 1;
-    char base[APPLET_NAME_CAP];
-    std::memcpy(base, name, n - 4);
-    base[n - 4] = '\0';
-    g_loader.register_stopped(base);
-    return 1;
-}
-
-void register_installed_applets() noexcept
-{
-    if (g_fs_api.list_dir) g_fs_api.list_dir(KERNEL_VOL_FLASH, "apps", register_installed_cb, nullptr);
-}
-
 void load_autostart() noexcept
 {
-    register_installed_applets();
-
     if (boot_guard::safe_mode()) {
         // autostart.txt is kept as is: after !BOOT normal the full list comes back.
         // Applets outside kSafeApps (rpc...) stay down until !BOOT normal.
-        LOG_WARN("app", "safe mode: autostart.txt ignored, loading uart,http,store,iot");
+        LOG_WARN("app", "safe mode: autostart.txt ignored, loading the recovery set");
         load_names(kSafeApps, sizeof kSafeApps / sizeof kSafeApps[0], "safe mode");
         return;
     }

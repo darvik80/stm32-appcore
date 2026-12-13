@@ -39,9 +39,6 @@ add_executable(host_tests
   iot_client_test.cpp
   coap_test.cpp
   lfs_volume_test.cpp
-  applet_format_test.cpp
-  applet_arena_test.cpp
-  applet_link_test.cpp
   mod_http.cpp
   mod_site.cpp
   mod_store.cpp
@@ -64,6 +61,8 @@ add_executable(host_tests
   kernel_service_manager_test.cpp
   heartbeat_service_test.cpp
   applet_component_test.cpp
+  lua_pool_test.cpp
+  lua_service_test.cpp
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs.c
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs_util.c
   ${FIRMWARE_ROOT}/third_party/cjson/cJSON.c
@@ -72,6 +71,8 @@ add_executable(host_tests
   ${FIRMWARE_ROOT}/firmware/src/kernel/service_manager.cpp
   ${FIRMWARE_ROOT}/firmware/src/service/heartbeat_service.cpp
   ${FIRMWARE_ROOT}/firmware/src/service/applet_component.cpp
+  ${FIRMWARE_ROOT}/firmware/src/service/lua_pool.cpp
+  ${FIRMWARE_ROOT}/firmware/src/service/lua_service.cpp
   ${FIRMWARE_ROOT}/firmware/src/kernel/module_loader.cpp
   ${FIRMWARE_ROOT}/firmware/src/kernel/uart_loader.cpp
   ${FIRMWARE_ROOT}/firmware/src/kernel/net_mux.cpp
@@ -114,6 +115,12 @@ set_source_files_properties(${FIRMWARE_ROOT}/third_party/littlefs/lfs.c PROPERTI
 target_compile_definitions(host_tests PRIVATE ETL_PROFILE_KEEP_CHECKS ETL_FORCE_STD_INITIALIZER_LIST)
 
 target_link_libraries(host_tests PRIVATE doctest)
+if(UNIX)
+  target_link_libraries(host_tests PRIVATE m)
+endif()
+
+include(${FIRMWARE_ROOT}/cmake/lua.cmake)
+appcore_add_lua(host_tests)
 
 target_compile_options(host_tests PRIVATE -Wall -Wextra -Wshadow -O1)
 

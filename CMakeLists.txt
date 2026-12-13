@@ -10,8 +10,7 @@ cmake_minimum_required(VERSION 3.21)
 # drive them from the repository root.
 #
 #   cmake --preset default
-#   cmake --build --preset default            # firmware + host tests + bridge
-#
+#   cmake --build --preset default            # firmware + host tests + bridge#
 #   cmake --build build --target firmware     # STM32 only
 #   cmake --build build --target stm32-flash  # firmware + SWD flash
 #   cmake --build build --target stm32-provision  # Wi-Fi/IoT block to Flash
@@ -27,7 +26,7 @@ project(stm32_appcore LANGUAGES NONE)
 
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}" ABSOLUTE)
 
-option(BUILD_FIRMWARE "Build the STM32 firmware and all applets" ON)
+option(BUILD_FIRMWARE "Build the STM32 firmware" ON)
 option(BUILD_HOST_TESTS "Build the host unit tests" ON)
 option(BUILD_ESP32C3 "Build the ESP32-C3 bridge when ESP-IDF is available" ON)
 
@@ -40,6 +39,9 @@ if(NOT NETLINK_TRANSPORT MATCHES "^(uart|spi)$")
 endif()
 
 option(SDCARD_SUPPORT "Build microSD (SDIO) support into the STM32 firmware" OFF)
+option(LUA_SUPPORT "Build the Lua scripting service into the STM32 firmware" ON)
+option(STORE_SUPPORT "Build the upload/format applet into the STM32 firmware" ON)
+option(SITE_SUPPORT "Build the static site applet into the STM32 firmware" ON)
 
 set(STM32_PRESET stm32-debug CACHE STRING
     "Configure and build preset in firmware")
@@ -91,18 +93,20 @@ if(CMAKE_MAKE_PROGRAM)
 endif()
 set(_netlink_args "-DNETLINK_TRANSPORT=${NETLINK_TRANSPORT}")
 set(_sdcard_args "-DSDCARD_SUPPORT=${SDCARD_SUPPORT}")
+set(_lua_args "-DLUA_SUPPORT=${LUA_SUPPORT}")
+set(_applet_args "-DSTORE_SUPPORT=${STORE_SUPPORT}" "-DSITE_SUPPORT=${SITE_SUPPORT}")
 
 #------------------------------------------------------------------------------
-# STM32 firmware and applets (firmware)
+# STM32 firmware (firmware)
 #------------------------------------------------------------------------------
 if(BUILD_FIRMWARE)
   add_custom_target(firmware
-    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args}
+    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args} ${_lua_args} ${_applet_args}
     COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
-            --target appcore applets
+            --target appcore
     WORKING_DIRECTORY "${REPO_ROOT}/firmware"
     USES_TERMINAL
-    COMMENT "STM32 firmware and applets (configure ${_stm32_configure_preset}, build ${STM32_PRESET})"
+    COMMENT "STM32 firmware (configure ${_stm32_configure_preset}, build ${STM32_PRESET})"
     VERBATIM
   )
 
@@ -110,7 +114,7 @@ if(BUILD_FIRMWARE)
   # wrappers configure first and then build the sub-project target. Flashing
   # itself still needs an explicit command from the user.
   add_custom_target(stm32-flash
-    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args}
+    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args} ${_lua_args} ${_applet_args}
     COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
             --target flash_appcore
     WORKING_DIRECTORY "${REPO_ROOT}/firmware"
@@ -120,7 +124,7 @@ if(BUILD_FIRMWARE)
   )
 
   add_custom_target(stm32-provision
-    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args}
+    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args} ${_lua_args} ${_applet_args}
     COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
             --target provision_secrets
     WORKING_DIRECTORY "${REPO_ROOT}/firmware"

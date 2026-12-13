@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "applet/applet_format.h"
+#include "kernel/crc32.h"
 #include "kernel/uart_loader.h"
 
 namespace {
@@ -35,6 +35,8 @@ struct FakeBoard {
     int  wifi_connect_calls = 0;
     int  wifi_disconnect_calls = 0;
     std::string wifi_last_arg;
+    std::string lua_last_arg;
+    int  lua_calls = 0;
 
     std::map<std::string, std::vector<uint8_t>> files;
     std::string writing_path;
@@ -109,6 +111,17 @@ struct FakeBoard {
             std::snprintf(out, cap, "!OK ready=1 wifi=up ssid=\"lab\" rssi=-52 ip=192.168.1.5\n");
             return true;
         };
+        h.lua       = [](const char* arg, char* out, size_t cap, void* c) -> bool {
+            auto* self = static_cast<FakeBoard*>(c);
+            self->lua_last_arg = arg;
+            ++self->lua_calls;
+            if (std::strcmp(arg, "bad") == 0) {
+                std::snprintf(out, cap, "lua rejected");
+                return false;
+            }
+            std::snprintf(out, cap, "!OK lua:%s\n", arg);
+            return true;
+        };
         hooks       = h;
         loader.set_hooks(hooks);
     }
@@ -149,7 +162,7 @@ TEST_CASE("PUT + Base64 chunks + END stores file with verified CRC-32 and toggle
     std::vector<uint8_t> payload(300);
     for (size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<uint8_t>((i * 37u) & 0xFFu);
 
-    const uint32_t total_crc = applet::crc32(payload.data(), payload.size());
+    const uint32_t total_crc = kernel::crc32(payload.data(), payload.size());
     char cmd[128];
     std::snprintf(cmd, sizeof cmd, "!PUT flash apps/http.app %u %08x",
                   static_cast<unsigned>(payload.size()), total_crc);
@@ -161,7 +174,7 @@ TEST_CASE("PUT + Base64 chunks + END stores file with verified CRC-32 and toggle
     for (size_t off = 0; off < payload.size(); off += 192) {
         const size_t n = (payload.size() - off < 192) ? (payload.size() - off) : 192;
         std::vector<uint8_t> chunk(payload.begin() + off, payload.begin() + off + n);
-        const uint32_t ccrc = applet::crc32(chunk.data(), chunk.size());
+        const uint32_t ccrc = kernel::crc32(chunk.data(), chunk.size());
         char dcmd[320];
         std::snprintf(dcmd, sizeof dcmd, "!D %u %08x %s",
                       seq, ccrc, b64_encode(chunk).c_str());
@@ -221,11 +234,35 @@ TEST_CASE("!WIFI reports unavailability when no hook is bound")
     CHECK(b.send("!WIFI").rfind("!ERR wifi control unavailable", 0) == 0);
 }
 
+TEST_CASE("!LUA forwards the whole argument tail and prefixes failures")
+{
+    FakeBoard b;
+    CHECK(b.send("!LUA") == "!OK lua:\n");
+    CHECK(b.lua_last_arg.empty());
+
+    CHECK(b.send("!lua status") == "!OK lua:status\n");
+    CHECK(b.lua_last_arg == "status");
+
+    CHECK(b.send("!LUA run flash:apps/a.lua") == "!OK lua:run flash:apps/a.lua\n");
+    CHECK(b.lua_last_arg == "run flash:apps/a.lua");
+
+    CHECK(b.send("!LUA bad") == "!ERR lua rejected\n");
+    CHECK(b.lua_calls == 4);
+}
+
+TEST_CASE("!LUA reports unavailability when no hook is bound")
+{
+    FakeBoard b;
+    b.hooks.lua = nullptr;
+    b.loader.set_hooks(b.hooks);
+    CHECK(b.send("!LUA status").rfind("!ERR lua unavailable", 0) == 0);
+}
+
 TEST_CASE("corrupted chunk CRC is rejected without corrupting transfer")
 {
     FakeBoard b;
     std::vector<uint8_t> payload = {1, 2, 3, 4, 5};
-    const uint32_t crc = applet::crc32(payload.data(), payload.size());
+    const uint32_t crc = kernel::crc32(payload.data(), payload.size());
 
     char cmd[128];
     std::snprintf(cmd, sizeof cmd, "!PUT flash a.bin 5 %08x", crc);
@@ -246,7 +283,7 @@ TEST_CASE("whole-file CRC mismatch aborts write and restores logs")
 {
     FakeBoard b;
     std::vector<uint8_t> payload = {10, 20, 30};
-    const uint32_t crc = applet::crc32(payload.data(), payload.size());
+    const uint32_t crc = kernel::crc32(payload.data(), payload.size());
 
     REQUIRE(b.send("!PUT flash bad.bin 3 00000000") == "!OK READY\n");
     char good[128];

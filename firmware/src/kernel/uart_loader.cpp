@@ -4,8 +4,8 @@
 #include <cstdint>
 #include <cstring>
 
-#include "applet/applet_format.h"
 #include "applet_util.h"
+#include "kernel/crc32.h"
 
 namespace kernel {
 
@@ -77,7 +77,7 @@ bool parse_vol(const char* s, KernelVolume& out) noexcept
     return false;
 }
 
-/// Strict unsigned parse (base 10 or 16). No libc: the loader is linked into uart.app.
+/// Strict unsigned parse (base 10 or 16). No libc: the loader is linked into appcore.
 bool parse_u32(const char* s, int base, uint32_t& out) noexcept
 {
     if (!s || *s == '\0') return false;
@@ -224,6 +224,8 @@ void UartLoader::handle_line(char* line) noexcept
         cmd_boot(p);
     } else if (std::strcmp(cmd, "!WIFI") == 0) {
         cmd_wifi(p);
+    } else if (std::strcmp(cmd, "!LUA") == 0) {
+        cmd_lua(p);
     } else if (std::strcmp(cmd, "!REBOOT") == 0) {
         reply("!OK\n");
         if (hooks_.reboot) hooks_.reboot(hooks_.ctx);
@@ -327,7 +329,7 @@ void UartLoader::cmd_data(char* args) noexcept
         reply_err("bad base64");
         return;
     }
-    if (applet::crc32(raw, static_cast<size_t>(n)) != chunk_crc) {
+    if (kernel::crc32(raw, static_cast<size_t>(n)) != chunk_crc) {
         reply_err("chunk crc mismatch");
         return;
     }
@@ -341,7 +343,7 @@ void UartLoader::cmd_data(char* args) noexcept
         return;
     }
 
-    tx_crc_state_ = applet::crc32_update(tx_crc_state_, raw, static_cast<size_t>(n));
+    tx_crc_state_ = kernel::crc32_update(tx_crc_state_, raw, static_cast<size_t>(n));
     tx_received_ += static_cast<uint32_t>(n);
     ++tx_next_seq_;
 
@@ -495,6 +497,22 @@ void UartLoader::cmd_wifi(char* args) noexcept
     char out[256] = "";
     if (!hooks_.wifi(arg ? arg : "", out, sizeof out, hooks_.ctx)) {
         reply_err(out[0] ? out : "wifi command failed");
+        return;
+    }
+    reply(out);
+}
+
+void UartLoader::cmd_lua(char* args) noexcept
+{
+    if (!hooks_.lua) {
+        reply_err("lua unavailable");
+        return;
+    }
+    while (*args == ' ' || *args == '\t') ++args;
+
+    char out[512] = "";
+    if (!hooks_.lua(args, out, sizeof out, hooks_.ctx)) {
+        reply_err(out[0] ? out : "lua command failed");
         return;
     }
     reply(out);

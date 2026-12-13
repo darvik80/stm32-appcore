@@ -10,7 +10,7 @@
 #include "board/board.h"
 
 /*
- * Heap. newlib malloc/free (cJSON, applet images) grow the heap through _sbrk.
+ * Heap. newlib malloc/free (cJSON, transient runtime allocations) grow the heap through _sbrk.
  * The default libnosys _sbrk has no upper bound, so a large heap would run into
  * the ISR stack and the painted free area without anyone noticing. This version
  * stops at __heap_end, which ld/STM32F407VE.ld places in front of the ISR area.
