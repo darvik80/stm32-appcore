@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hello_stm32_host_tests LANGUAGES C CXX)
+project(stm32_appcore_host_tests LANGUAGES C CXX)
 
 #------------------------------------------------------------------------------
 # Host unit tests for the hardware-free part of the firmware.
@@ -61,11 +61,17 @@ add_executable(host_tests
   tx_ready_gate_test.cpp
   net_if_select_test.cpp
   dns_resolve_policy_test.cpp
+  kernel_service_manager_test.cpp
+  heartbeat_service_test.cpp
+  applet_component_test.cpp
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs.c
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs_util.c
   ${FIRMWARE_ROOT}/third_party/cjson/cJSON.c
   ${FIRMWARE_ROOT}/firmware/src/storage/lfs_volume.cpp
   ${FIRMWARE_ROOT}/firmware/src/kernel/event_loop.cpp
+  ${FIRMWARE_ROOT}/firmware/src/kernel/service_manager.cpp
+  ${FIRMWARE_ROOT}/firmware/src/service/heartbeat_service.cpp
+  ${FIRMWARE_ROOT}/firmware/src/service/applet_component.cpp
   ${FIRMWARE_ROOT}/firmware/src/kernel/module_loader.cpp
   ${FIRMWARE_ROOT}/firmware/src/kernel/uart_loader.cpp
   ${FIRMWARE_ROOT}/firmware/src/kernel/net_mux.cpp

@@ -23,7 +23,7 @@ cmake_minimum_required(VERSION 3.21)
 # changes (CMakeUserPresets.json, .env) are picked up without a manual clean.
 #------------------------------------------------------------------------------
 
-project(hello_stm32f4 LANGUAGES NONE)
+project(stm32_appcore LANGUAGES NONE)
 
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}" ABSOLUTE)
 
@@ -99,7 +99,7 @@ if(BUILD_FIRMWARE)
   add_custom_target(firmware
     COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args}
     COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
-            --target hello_rtos applets
+            --target appcore applets
     WORKING_DIRECTORY "${REPO_ROOT}/firmware"
     USES_TERMINAL
     COMMENT "STM32 firmware and applets (configure ${_stm32_configure_preset}, build ${STM32_PRESET})"
@@ -112,7 +112,7 @@ if(BUILD_FIRMWARE)
   add_custom_target(stm32-flash
     COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args}
     COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
-            --target flash_hello_rtos
+            --target flash_appcore
     WORKING_DIRECTORY "${REPO_ROOT}/firmware"
     USES_TERMINAL
     COMMENT "STM32 firmware and SWD flash (OpenOCD)"

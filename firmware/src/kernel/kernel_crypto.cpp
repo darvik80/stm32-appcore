@@ -9,6 +9,8 @@
 #include "mbedtls/md.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
+#include "mbedtls/x509_crt.h"
+#include "tls/cogitor_ca.h"
 #include "tls/mbedtls_port.h"
 
 struct KernelTlsSession {
@@ -24,6 +26,8 @@ struct KernelTlsSession {
     mbedtls_ssl_config       conf{};
     mbedtls_entropy_context  entropy{};
     mbedtls_ctr_drbg_context ctr_drbg{};
+    mbedtls_x509_crt         ca;        // trust anchor when server verification is on
+    bool                     ca_inited = false;
 
     // Single-record inbound ciphertext + decrypted plaintext scratch (in CCMRAM, off stack).
     uint8_t  rx_buf[1280]{};
@@ -207,6 +211,10 @@ void cleanup_session(KernelTlsSession* s) noexcept
     mbedtls_ssl_config_free(&s->conf);
     mbedtls_ctr_drbg_free(&s->ctr_drbg);
     mbedtls_entropy_free(&s->entropy);
+    if (s->ca_inited) {
+        mbedtls_x509_crt_free(&s->ca);
+        s->ca_inited = false;
+    }
     s->in_use     = false;
     s->handshaked = false;
     s->sock       = KERNEL_INVALID_SOCKET;
@@ -292,17 +300,23 @@ void on_sock_close(KernelSocket, int reason, void* ctx)
     if (close_cb) close_cb(s, reason, uctx);
 }
 
-KernelTlsSession* c_tls_wrap(KernelSocket sock, const KernelTlsConfig* cfg,
-                             const KernelTlsCallbacks* cb, void* ctx)
+KernelTlsSession* start_session(KernelSocket sock, const KernelTlsCallbacks* cb,
+                                bool is_dtls,
+                                const char* psk_identity, const uint8_t* psk_key,
+                                uint32_t psk_key_len, const char* server_name,
+                                const char* ca_pem, uint32_t ca_pem_len, bool verify,
+                                void* ctx)
 {
-    if (!cfg || !cb || !g_net || !g_net->set_callbacks || sock == KERNEL_INVALID_SOCKET)
+    if (!cb || !g_net || !g_net->set_callbacks || sock == KERNEL_INVALID_SOCKET)
         return nullptr;
     if (g_session.in_use || !cogitor::tls::tls_port_init())
+        return nullptr;
+    if (verify && (!server_name || server_name[0] == '\0'))
         return nullptr;
 
     KernelTlsSession* s = &g_session;
     s->in_use     = true;
-    s->is_dtls    = cfg->is_dtls != 0;
+    s->is_dtls    = is_dtls;
     s->handshaked = false;
     s->sock       = sock;
     s->cb         = *cb;
@@ -331,13 +345,30 @@ KernelTlsSession* c_tls_wrap(KernelSocket sock, const KernelTlsConfig* cfg,
     }
 
     mbedtls_ssl_conf_rng(&s->conf, mbedtls_ctr_drbg_random, &s->ctr_drbg);
-    if (cfg->psk_identity && cfg->psk_key && cfg->psk_key_len > 0) {
-        if (mbedtls_ssl_conf_psk(&s->conf, cfg->psk_key, cfg->psk_key_len,
-                                 reinterpret_cast<const unsigned char*>(cfg->psk_identity),
-                                 std::strlen(cfg->psk_identity)) != 0) {
+    if (psk_identity && psk_key && psk_key_len > 0) {
+        if (mbedtls_ssl_conf_psk(&s->conf, psk_key, psk_key_len,
+                                 reinterpret_cast<const unsigned char*>(psk_identity),
+                                 std::strlen(psk_identity)) != 0) {
             cleanup_session(s);
             return nullptr;
         }
+    }
+
+    if (verify) {
+        const char*  ca_text = ca_pem ? ca_pem : cogitor::tls::kCogitorCaPem;
+        const size_t ca_size = ca_pem
+            ? (ca_pem_len ? ca_pem_len : std::strlen(ca_pem))
+            : sizeof(cogitor::tls::kCogitorCaPem) - 1;
+        mbedtls_x509_crt_init(&s->ca);
+        s->ca_inited = true;
+        // PEM parsing needs the terminating NUL inside the buffer length.
+        if (mbedtls_x509_crt_parse(&s->ca, reinterpret_cast<const unsigned char*>(ca_text),
+                                   ca_size + 1) != 0) {
+            cleanup_session(s);
+            return nullptr;
+        }
+        mbedtls_ssl_conf_ca_chain(&s->conf, &s->ca, nullptr);
+        mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
     }
 
     if (mbedtls_ssl_setup(&s->ssl, &s->conf) != 0) {
@@ -346,8 +377,8 @@ KernelTlsSession* c_tls_wrap(KernelSocket sock, const KernelTlsConfig* cfg,
     }
 
 #if defined(MBEDTLS_SSL_SERVER_NAME_INDICATION)
-    if (cfg->server_name && cfg->server_name[0] != '\0') {
-        mbedtls_ssl_set_hostname(&s->ssl, cfg->server_name);
+    if (server_name && server_name[0] != '\0') {
+        mbedtls_ssl_set_hostname(&s->ssl, server_name);
     }
 #endif
 
@@ -367,6 +398,25 @@ KernelTlsSession* c_tls_wrap(KernelSocket sock, const KernelTlsConfig* cfg,
     // Kick off the ClientHello immediately.
     tls_drive(s);
     return s->in_use ? s : nullptr;
+}
+
+KernelTlsSession* c_tls_wrap(KernelSocket sock, const KernelTlsConfig* cfg,
+                             const KernelTlsCallbacks* cb, void* ctx)
+{
+    if (!cfg) return nullptr;
+    return start_session(sock, cb, cfg->is_dtls != 0,
+                         cfg->psk_identity, cfg->psk_key, cfg->psk_key_len,
+                         cfg->server_name, nullptr, 0, false, ctx);
+}
+
+KernelTlsSession* c_tls_wrap_ex(KernelSocket sock, const KernelTlsConfigEx* cfg,
+                                const KernelTlsCallbacks* cb, void* ctx)
+{
+    if (!cfg) return nullptr;
+    return start_session(sock, cb, cfg->is_dtls != 0,
+                         cfg->psk_identity, cfg->psk_key, cfg->psk_key_len,
+                         cfg->server_name, cfg->ca_pem, cfg->ca_pem_len,
+                         cfg->verify != 0, ctx);
 }
 
 int32_t c_tls_send(KernelTlsSession* s, const uint8_t* data, uint32_t len)
@@ -403,6 +453,7 @@ void bind_crypto_api(const KernelNetApi* net,
     out.aes_ccm_encrypt = c_aes_ccm_encrypt;
     out.aes_ccm_decrypt = c_aes_ccm_decrypt;
     out.tls_wrap        = c_tls_wrap;
+    out.tls_wrap_ex     = c_tls_wrap_ex;
     out.tls_send        = c_tls_send;
     out.tls_close       = c_tls_close;
 }

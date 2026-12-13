@@ -29,6 +29,12 @@ public:
     /** @brief Last commanded state. */
     bool on() const override { return on_; }
 
+    /** @brief Apply the current state to the pin (default: off). */
+    bool start() noexcept override;
+
+    /** @brief Drive the pin off. */
+    void stop() noexcept override;
+
     const char* name() const override { return name_; }
 
 private:

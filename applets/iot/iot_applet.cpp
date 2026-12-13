@@ -334,6 +334,7 @@ struct IotState {
     KernelTimerId      log_flush_tid   = 0;
     KernelTimerId      reboot_tid      = 0;
     KernelTimerId      tx_action_tid   = 0;   ///< Deferred stop/restart of a transport applet.
+    KernelTimerId      idle_tx_tid     = 0;   ///< Deferred stop of a second transport.
     uint8_t            tx_action_kind  = kTxNone;
     bool               tx_action_restart = false;
     uint8_t            tx_load_fails   = 0;   ///< Consecutive transport load failures; 3 -> reboot.
@@ -451,7 +452,7 @@ void publish_device_info() noexcept
 {
     // Use the shared reply buffer: features + transport + 8 apps exceed a 512 B stack slot.
     StrBuf sb{g_info_out, sizeof g_info_out};
-    sb.puts("{\"appName\":\"hello-stm32f4\",\"chip\":\"STM32F407\","
+    sb.puts("{\"appName\":\"stm32-appcore\",\"chip\":\"STM32F407\","
             "\"model\":\"STM32F407VET6\",\"vendor\":\"cogitor\","
             "\"version\":\"0.2.0\",\"protocol\":\"iot/v1\","
             "\"features\":[\"applets\",\"rpc\",\"uart\"],\"productId\":");
@@ -674,9 +675,7 @@ uint8_t transport_kind_of(const char* name) noexcept
     return kTxNone;
 }
 
-void schedule_tx_action(uint8_t kind, bool restart) noexcept;
 void schedule_transport_set(uint8_t kind) noexcept;
-
 void send_rpc_reply(etl::string_view req_id, int code, const char* msg,
                     etl::string_view data_json = {}) noexcept
 {
@@ -1495,14 +1494,24 @@ void on_mqtt_msg(const char* topic, const uint8_t* payload, uint32_t len, void*)
 }
 
 constexpr uint16_t kMqttPort      = 1883;
+constexpr uint16_t kMqttTlsPort   = 8883;
 constexpr uint16_t kCoapPlainPort = 5683;
 constexpr uint16_t kCoapDtlsPort  = 5684;
 
-/// CoAP port follows the DTLS setting (kernel config); MQTT always uses 1883.
+/// MQTTS broker: a separate platform DNS name covered by the built-in CA.
+/// The API/CoAP host (iot.cogitor.dev) is not the broker's entry point.
+constexpr const char* kMqttTlsHost = "iot-mqtt.cogitor.dev";
+
+/// CoAP port follows the DTLS setting (kernel config); MQTT follows iot_mqtts.
 uint16_t coap_port() noexcept
 {
     const bool dtls = g_k && g_k->config && g_k->config->iot_dtls && g_k->config->iot_dtls() != 0;
     return dtls ? kCoapDtlsPort : kCoapPlainPort;
+}
+
+bool mqtts_enabled() noexcept
+{
+    return g_k && g_k->config && g_k->config->iot_mqtts && g_k->config->iot_mqtts() != 0;
 }
 
 void begin_connect() noexcept
@@ -1511,7 +1520,10 @@ void begin_connect() noexcept
     if (!g_k->net->is_up || !g_k->net->is_up()) return;
 
     const char* host    = g_k->config->iot_host();
-    const uint16_t port = g_iot.use_coap ? coap_port() : kMqttPort;
+    const bool  mqtts   = !g_iot.use_coap && mqtts_enabled();
+    const char* mqtt_host = mqtts ? kMqttTlsHost : host;
+    const uint16_t port = g_iot.use_coap ? coap_port()
+                        : (mqtts ? kMqttTlsPort : kMqttPort);
     const char* product = g_k->config->iot_product();
     const char* device  = g_k->config->iot_device();
     const char* token   = g_k->config->iot_token();
@@ -1560,13 +1572,14 @@ void begin_connect() noexcept
         }
     } else if (!g_iot.use_coap && g_mqtt) {
         MqttConnectConfig cfg{};
-        cfg.host            = host;
+        cfg.host            = mqtt_host;
         cfg.port            = port;
         cfg.client_id       = g_iot.identity;
         cfg.username        = g_iot.identity;
         cfg.password        = token;
         cfg.keep_alive_s    = 60;
-        cfg.use_tls         = 0;
+        cfg.use_tls         = mqtts ? 1 : 0;
+        cfg.tls_verify_server = mqtts ? 1 : 0;
         cfg.on_connected    = [](void*) { on_transport_ready(); };
         cfg.on_disconnected = [](int r, void*) { on_transport_lost(r); };
         cfg.on_message      = on_mqtt_msg;
@@ -1583,12 +1596,12 @@ void begin_connect() noexcept
 
 //--- Transport selection (runtime) ---
 //
-// Exactly one of the coap / mqtt applets is attached while iot runs. The choice is
+// Exactly one of the coap / mqtt applets runs while iot runs. The choice is
 // persisted in cfg/iot.json: iot starts on the saved transport (loading it when it is
 // not running) and stops the other one; when the saved image is missing it falls back
 // to the running transport. When the attached applet is stopped, iot drops it, attaches
-// the other one and saves that choice. Stopping a transport therefore starts and
-// persists the other; starting or stopping the idle one changes nothing.
+// the other one and saves that choice. A second transport started behind iot's back
+// (autostart.txt leftovers, console !START) is stopped again.
 
 bool applet_running(const char* name) noexcept
 {
@@ -1634,6 +1647,13 @@ bool attach_transport(uint8_t kind) noexcept
     g_iot.use_coap      = (kind == kTxCoap);
     g_iot.excluded_tx   = kTxNone;
     g_iot.tx_load_fails = 0;
+
+    // One transport at a time: stop the other one if it was started outside iot.
+    const char* idle = tx_name(kind == kTxCoap ? kTxMqtt : kTxCoap);
+    if (g_k->applet->unload && applet_running(idle)) {
+        char ierr[48] = {};
+        (void)g_k->applet->unload(idle, ierr, sizeof ierr);
+    }
     return true;
 }
 
@@ -1665,6 +1685,10 @@ void on_tx_load_failed() noexcept
 void detach_transport() noexcept
 {
     stop_active_timers();
+    if (g_iot.idle_tx_tid > 0 && g_k && g_k->loop && g_k->loop->timer_cancel) {
+        g_k->loop->timer_cancel(g_iot.idle_tx_tid);
+        g_iot.idle_tx_tid = 0;
+    }
     g_coap = nullptr;
     g_mqtt = nullptr;
     g_iot.tx         = kTxNone;
@@ -1706,14 +1730,38 @@ void on_net_up(KernelEvent, const void*, void*) noexcept
     begin_connect();
 }
 
-/// APP_CHG from the module loader, raised after an applet changed state. Only the stop
-/// of the attached transport matters. Called from inside unload(), so it must not call
-/// into the stopped applet; it only drops the pointers and schedules the switch.
+/// Deferred stop of a transport that was started while the other one is attached.
+void on_idle_tx_started(void*) noexcept
+{
+    g_iot.idle_tx_tid = 0;
+    if (g_iot.tx == kTxNone || !g_k || !g_k->applet || !g_k->applet->unload) return;
+    const char* idle = tx_name(g_iot.tx == kTxCoap ? kTxMqtt : kTxCoap);
+    if (!applet_running(idle)) return;
+    char err[48] = {};
+    if (g_k->applet->unload(idle, err, sizeof err)) {
+        log_msg(KERNEL_LOG_WARN, "second transport stopped: one transport at a time");
+    }
+}
+
+/// APP_CHG from the module loader, raised after an applet changed state. Emitted
+/// synchronously, possibly from inside load/unload, so it must not call into the applet
+/// that changed. Only coap / mqtt matter: the stop of the attached one switches to the
+/// other, and the start of the idle one is undone.
 void on_app_chg(KernelEvent, const void* arg, void*) noexcept
 {
     const char* name = static_cast<const char*>(arg);
     if (!name || g_iot.tx == kTxNone) return;
-    if (std::strcmp(name, tx_name(g_iot.tx)) != 0) return;
+    if (std::strcmp(name, "coap") != 0 && std::strcmp(name, "mqtt") != 0) return;
+
+    if (std::strcmp(name, tx_name(g_iot.tx)) != 0) {
+        // Second transport started (autostart.txt leftover or console !START).
+        if (applet_running(name) && g_iot.idle_tx_tid == 0 &&
+            g_k->loop && g_k->loop->timer_add) {
+            log_msg(KERNEL_LOG_WARN, "second transport started: stopping it");
+            g_iot.idle_tx_tid = g_k->loop->timer_add(50u, 0, on_idle_tx_started, nullptr);
+        }
+        return;
+    }
     if (applet_running(name)) return;
 
     log_msg(KERNEL_LOG_WARN, "transport stopped: switching to the other one");
@@ -1753,13 +1801,6 @@ void on_tx_action(void*) noexcept
     }
 }
 
-void schedule_tx_action(uint8_t kind, bool restart) noexcept
-{
-    // Kept for call sites that still pass restart; transport.set uses schedule_transport_set.
-    (void)restart;
-    schedule_transport_set(kind);
-}
-
 void schedule_transport_set(uint8_t kind) noexcept
 {
     if (!g_k || !g_k->loop || !g_k->loop->timer_add) return;
@@ -1786,20 +1827,13 @@ int iot_init(const KernelApi* kernel) noexcept
     // The transport saved in cfg/iot.json wins over what autostart started;
     // without a saved choice the running transport is used, as before.
     const uint8_t want = g_iot.tx_from_cfg
-                             ? (g_iot.prefer_coap ? kTxCoap : kTxMqtt)
+                             ? static_cast<uint8_t>(g_iot.prefer_coap ? kTxCoap : kTxMqtt)
                              : pick_transport();
     if (!attach_transport(want)) {
         const uint8_t other = (want == kTxCoap) ? kTxMqtt : kTxCoap;
         if (!attach_transport(other)) return -2;
     }
     g_iot.prefer_coap = (g_iot.tx == kTxCoap);
-
-    // One transport at a time: stop the idle one so autostart keeps the choice.
-    const char* idle = tx_name(g_iot.tx == kTxCoap ? kTxMqtt : kTxCoap);
-    if (applet_running(idle)) {
-        char err[48] = {};
-        (void)g_k->applet->unload(idle, err, sizeof err);
-    }
 
     if (g_k->log && g_k->log->set_sink) {
         g_k->log->set_sink(on_kernel_log, g_iot.log_level, nullptr);
@@ -1827,8 +1861,10 @@ void iot_deinit() noexcept
         if (g_iot.reconnect_tid > 0 && g_k->loop->timer_cancel) g_k->loop->timer_cancel(g_iot.reconnect_tid);
         if (g_iot.reboot_tid > 0 && g_k->loop->timer_cancel) g_k->loop->timer_cancel(g_iot.reboot_tid);
         if (g_iot.tx_action_tid > 0 && g_k->loop->timer_cancel) g_k->loop->timer_cancel(g_iot.tx_action_tid);
+        if (g_iot.idle_tx_tid > 0 && g_k->loop->timer_cancel) g_k->loop->timer_cancel(g_iot.idle_tx_tid);
         g_iot.app_chg_lid = 0;
         g_iot.tx_action_tid = 0;
+        g_iot.idle_tx_tid = 0;
     }
     if (g_coap && g_coap->connected()) {
         static const char kOff[] = "{\"online\":false,\"reason\":\"unload\"}";

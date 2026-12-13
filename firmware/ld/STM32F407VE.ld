@@ -33,6 +33,7 @@ SECTIONS
     *(.text*)
     *(.rodata)
     *(.rodata*)
+    KEEP(*(.applet_info))
     . = ALIGN(4);
   } > FLASH
 
@@ -71,6 +72,27 @@ SECTIONS
 
   _sidata = LOADADDR(.data);
 
+  /* Core-coupled RAM (64 KiB, CPU-only: no DMA, no code fetch). Zeroed at
+   * boot before static constructors run. Holds large non-DMA buffers so main
+   * SRAM stays free for the applet heap and DMA rings. Declared before .bss
+   * so the lwIP pool sections below are claimed here, not by *(..bss*).
+   *
+   * The lwIP memp pools (PBUF_POOL and the PCB/TCP_SEG/ARP blocks) are
+   * CPU-only: RX frames are copied into them with memcpy and TX pbufs are
+   * COBS-encoded into the link's own buffer, while the SPI DMA staging rings
+   * live in .dma_bss. */
+  .ccmram (NOLOAD) :
+  {
+    . = ALIGN(4);
+    _sccmram = .;
+    *(.ccmram)
+    *(.ccmram*)
+    *(.bss.memp_memory_*)
+    *(.bss.memp_tab_*)
+    . = ALIGN(4);
+    _eccmram = .;
+  } > CCMRAM
+
   .bss (NOLOAD) :
   {
     . = ALIGN(4);
@@ -85,19 +107,6 @@ SECTIONS
     _ebss = .;
   } > RAM
 
-  /* Core-coupled RAM (64 KiB, CPU-only: no DMA, no code fetch). Zeroed at
-   * boot before static constructors run. Holds large non-DMA buffers so main
-   * SRAM stays free for the applet heap and DMA rings. */
-  .ccmram (NOLOAD) :
-  {
-    . = ALIGN(4);
-    _sccmram = .;
-    *(.ccmram)
-    *(.ccmram*)
-    . = ALIGN(4);
-    _eccmram = .;
-  } > CCMRAM
-
   /* Heap and the reserved area above it. The heap (newlib malloc via _sbrk in
    * firmware/src/board/retarget.c) grows from _end up to __heap_end and never goes
    * beyond it. The ISR stack and the painted free area start at __heap_end. */
@@ -106,7 +115,7 @@ SECTIONS
     . = ALIGN(8);
     PROVIDE(end = .);
     PROVIDE(_end = .);
-    . = . + 0x10000;         /* heap: 64 KiB (applet images live here while loaded) */
+    . = . + 0x2000;          /* heap: 8 KiB reserve (every applet is resident) */
     PROVIDE(__heap_end = .);
     . = . + 0x800;           /* 2 KiB minimum for the ISR stack */
     . = ALIGN(8);

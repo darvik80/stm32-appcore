@@ -327,23 +327,38 @@ int api_connect(const MqttConnectConfig* cfg) noexcept
     if (g_s.sock == KERNEL_INVALID_SOCKET) return 0;
 
     if (g_s.use_tls) {
-        if (!g_k->crypto || !g_k->crypto->tls_wrap) {
+        if (!g_k->crypto) {
             teardown(false, 0);
             return 0;
         }
-        KernelTlsConfig tcfg{};
-        tcfg.is_dtls      = 0;
-        tcfg.psk_identity = cfg->psk_identity;
-        tcfg.psk_key      = cfg->psk_key;
-        tcfg.psk_key_len  = cfg->psk_key_len;
-        tcfg.server_name  = cfg->host;
-
         KernelTlsCallbacks tcb{};
         tcb.on_connected = on_tls_connected;
         tcb.on_recv      = on_tls_recv;
         tcb.on_close     = on_tls_close;
 
-        g_s.tls = g_k->crypto->tls_wrap(g_s.sock, &tcfg, &tcb, nullptr);
+        if (cfg->tls_verify_server) {
+            if (!g_k->crypto->tls_wrap_ex) {
+                teardown(false, 0);
+                return 0;
+            }
+            KernelTlsConfigEx tcfg{};
+            tcfg.is_dtls     = 0;
+            tcfg.server_name = cfg->host;
+            tcfg.verify      = 1;
+            g_s.tls = g_k->crypto->tls_wrap_ex(g_s.sock, &tcfg, &tcb, nullptr);
+        } else {
+            if (!g_k->crypto->tls_wrap) {
+                teardown(false, 0);
+                return 0;
+            }
+            KernelTlsConfig tcfg{};
+            tcfg.is_dtls      = 0;
+            tcfg.psk_identity = cfg->psk_identity;
+            tcfg.psk_key      = cfg->psk_key;
+            tcfg.psk_key_len  = cfg->psk_key_len;
+            tcfg.server_name  = cfg->host;
+            g_s.tls = g_k->crypto->tls_wrap(g_s.sock, &tcfg, &tcb, nullptr);
+        }
         if (!g_s.tls) {
             teardown(false, 0);
             return 0;

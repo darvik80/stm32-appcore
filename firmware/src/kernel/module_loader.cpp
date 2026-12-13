@@ -265,6 +265,25 @@ bool ModuleLoader::ensure_loaded(const char* name, uint8_t depth, int& out_idx,
         out_idx = idx;
         return true;
     }
+    if (s.builtin) {
+        if (!s.activate) {
+            set_text(err, err_cap, "built-in component");
+            return false;
+        }
+        const int rc = s.activate(s.mod, s.hook_ctx);
+        if (rc != 0) {
+            std::snprintf(s.error, sizeof s.error, "init failed (%d)", rc);
+            s.state = KERNEL_APP_FAILED;
+            set_text(err, err_cap, s.error);
+            notify(s.name);
+            return false;
+        }
+        s.state    = KERNEL_APP_RUNNING;
+        s.error[0] = '\0';
+        out_idx    = idx;
+        notify(s.name);
+        return true;
+    }
     if (s.loading) {
         set_text(err, err_cap, "cyclic dependency");
         return false;
@@ -365,6 +384,21 @@ bool ModuleLoader::unload(const char* name, char* err, uint32_t err_cap) noexcep
     }
 
     Slot& s = slots_[idx];
+    if (s.builtin) {
+        if (!s.deactivate) {
+            set_text(err, err_cap, "built-in component");
+            return false;
+        }
+        if (s.refcount > 0) {
+            set_text(err, err_cap, "applet is in use by a dependent");
+            return false;
+        }
+        s.deactivate(s.mod, s.hook_ctx);
+        s.state    = KERNEL_APP_STOPPED;
+        s.error[0] = '\0';
+        notify(s.name);
+        return true;
+    }
     if (s.refcount > 0) {
         set_text(err, err_cap, "applet is in use by a dependent");
         return false;
@@ -416,6 +450,84 @@ bool ModuleLoader::register_stopped(const char* name) noexcept
     return ensure_slot(name) >= 0;
 }
 
+bool ModuleLoader::register_builtin(const AppletModule* mod, uint32_t mem_bytes) noexcept
+{
+    if (!mod || !mod->name || mod->abi != KERNEL_ABI ||
+        !applet::valid_applet_name(mod->name)) {
+        return false;
+    }
+
+    const int idx = ensure_slot(mod->name);
+    if (idx < 0) return false;
+
+    Slot& s = slots_[idx];
+    if (s.state == KERNEL_APP_RUNNING) return false;
+
+    s.builtin   = true;
+    s.activate   = nullptr;
+    s.deactivate = nullptr;
+    s.hook_ctx   = nullptr;
+    s.block     = nullptr;
+    s.mem_bytes = mem_bytes;
+    s.mod       = mod;
+    s.deps_mask = 0;
+    s.state     = KERNEL_APP_RUNNING;
+    s.error[0]  = '\0';
+    notify(s.name);
+    return true;
+}
+
+bool ModuleLoader::register_builtin_on_demand(const AppletModule* mod, uint32_t mem_bytes,
+                                              BuiltinActivateFn on_start,
+                                              BuiltinDeactivateFn on_stop,
+                                              void* ctx) noexcept
+{
+    if (!mod || !mod->name || mod->abi != KERNEL_ABI || !on_start ||
+        !applet::valid_applet_name(mod->name)) {
+        return false;
+    }
+
+    const int idx = ensure_slot(mod->name);
+    if (idx < 0) return false;
+
+    Slot& s = slots_[idx];
+    if (s.state == KERNEL_APP_RUNNING) return false;
+
+    s.builtin    = true;
+    s.activate   = on_start;
+    s.deactivate = on_stop;
+    s.hook_ctx   = ctx;
+    s.block      = nullptr;
+    s.mem_bytes  = mem_bytes;
+    s.mod        = mod;
+    s.deps_mask  = 0;
+    s.state      = KERNEL_APP_STOPPED;
+    s.error[0]   = '\0';
+    return true;
+}
+
+bool ModuleLoader::unregister_builtin(const char* name) noexcept
+{
+    const int idx = find_slot(name);
+    if (idx < 0) return false;
+
+    Slot& s = slots_[idx];
+    if (!s.builtin || s.refcount > 0) return false;
+
+    s.builtin   = false;
+    s.activate   = nullptr;
+    s.deactivate = nullptr;
+    s.hook_ctx   = nullptr;
+    s.block     = nullptr;
+    s.mem_bytes = 0;
+    s.mod       = nullptr;
+    s.deps_mask = 0;
+    s.state     = KERNEL_APP_STOPPED;
+    s.error[0]  = '\0';
+    notify(s.name);
+    return true;
+}
+
 bool ModuleLoader::info(uint32_t index, KernelAppletStatus* out) const noexcept
 {
     if (index >= slot_count_ || !out) return false;
@@ -436,7 +548,8 @@ void ModuleLoader::unload_all() noexcept
     while (progress) {
         progress = false;
         for (uint32_t i = 0; i < slot_count_; ++i) {
-            if (slots_[i].state == KERNEL_APP_RUNNING && slots_[i].refcount == 0) {
+            if (slots_[i].state == KERNEL_APP_RUNNING && !slots_[i].builtin &&
+                slots_[i].refcount == 0) {
                 char err[32];
                 if (unload(slots_[i].name, err, sizeof err))
                     progress = true;

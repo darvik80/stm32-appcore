@@ -6,8 +6,9 @@
  * @brief Extended C API ("mqtt.v1") exported by the `mqtt` applet.
  *
  * Pure event-driven MQTT 5.0 client over KernelNetApi (TCP), optional
- * KernelCryptoApi (TLS 1.2 PSK), and KernelLoopApi (keep-alive timers).
- * Zero IoT or application-specific logic lives here.
+ * KernelCryptoApi (TLS 1.2 PSK or certificate-verified MQTTS), and
+ * KernelLoopApi (keep-alive timers). Zero IoT or application-specific logic
+ * lives here.
  */
 
 #include <stdint.h>
@@ -34,6 +35,15 @@ typedef struct {
     void (*on_disconnected)(int reason, void* ctx);
     void (*on_message)(const char* topic, const uint8_t* payload, uint32_t len, void* ctx);
     void* ctx;
+
+    /**
+     * @brief Appended field: read only when @c use_tls != 0.
+     *
+     * 1 = verify the server certificate against the kernel's platform CA
+     * (MQTTS); 0 = PSK TLS as before. Senders that predate MQTTS leave the
+     * preceding @c use_tls at 0 and this field is never read.
+     */
+    int tls_verify_server;
 } MqttConnectConfig;
 
 typedef struct {

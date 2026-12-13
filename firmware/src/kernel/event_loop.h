@@ -96,6 +96,7 @@ private:
 
     bool pop_post(PostItem& out) noexcept;
     uint32_t next_wait_ms(uint32_t now_ms) const noexcept;
+    KernelTimerId alloc_id() noexcept;
 
     Hooks        hooks_{};
     TimerSlot    timers_[kMaxTimers]{};

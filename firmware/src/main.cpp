@@ -7,10 +7,11 @@
 //*       prio 0  net-driver - lwIP 2.2 (NO_SYS=1, raw API), sole owner of USART3
 //*                            (DMA RX) and the netlink link to the ESP32-C3 that
 //*                            bridges 802.3 frames to Wi-Fi.
-//*       prio 1  app-loop   - cooperative EventLoop + ModuleLoader hosting all dynamic
-//*                            applets from flash (uart, http, site, store, coap, mqtt,
-//*                            iot, ...), plus 500 ms PD12 heartbeat and IWDG kick.
-//*                            Boot-loop breaker (safe mode) is decided at reset.
+//*       prio 1  app-loop   - cooperative EventLoop hosting every applet as a
+//*                            firmware-resident component: the uart console, the
+//*                            web stack, rpc, iot and the coap/mqtt transports,
+//*                            plus 500 ms PD12 heartbeat and IWDG kick. Boot-loop
+//*                            breaker (safe mode) is decided at reset.
 //*
 //******************************************************************************
 
@@ -32,6 +33,8 @@
 #include "log.h"
 #include "net/lwip_net_driver.h"
 #include "net/net_link.h"
+#include "service/applet_component.h"
+#include "service/heartbeat_service.h"
 #include "service/led_service.h"
 #if SDCARD_SUPPORT
 #include "storage/card_fs.h"
@@ -51,10 +54,28 @@ extern char _eccmram;
 }
 
 //------------------------------------------------------------------------------
-// LED services.
+// LED and applet services.
 //------------------------------------------------------------------------------
 LedService g_led_heartbeat("heartbeat-led", Pin(Pin::Port::D, 12), false);
 LedService g_led_web("web-led", Pin(Pin::Port::A, 1), true);
+HeartbeatService g_heartbeat("heartbeat", g_led_heartbeat, kernel::event_loop(), 500u);
+
+extern const AppletModule uart_applet_info;
+extern const AppletModule http_applet_info;
+extern const AppletModule store_applet_info;
+extern const AppletModule site_applet_info;
+extern const AppletModule rpc_applet_info;
+extern const AppletModule iot_applet_info;
+extern const AppletModule coap_applet_info;
+extern const AppletModule mqtt_applet_info;
+AppletComponent g_uart_component(uart_applet_info, kernel::module_loader(), kernel::api());
+AppletComponent g_http_component(http_applet_info, kernel::module_loader(), kernel::api());
+AppletComponent g_store_component(store_applet_info, kernel::module_loader(), kernel::api());
+AppletComponent g_site_component(site_applet_info, kernel::module_loader(), kernel::api());
+AppletComponent g_rpc_component(rpc_applet_info, kernel::module_loader(), kernel::api());
+AppletComponent g_iot_component(iot_applet_info, kernel::module_loader(), kernel::api());
+AppletComponent g_coap_component(coap_applet_info, kernel::module_loader(), kernel::api());
+AppletComponent g_mqtt_component(mqtt_applet_info, kernel::module_loader(), kernel::api());
 
 //------------------------------------------------------------------------------
 // Thread stacks (8-byte aligned).
@@ -289,7 +310,7 @@ int main()
         LOG_WARN("app", "recovered from hardware watchdog (IWDG) reset");
     }
     kernel::boot_guard::begin();  // before autostart: decides normal vs safe mode
-    LOG_INFO("app", "prio0=net-driver, prio1=app-loop (2 threads, zero built-in applets)");
+    LOG_INFO("app", "prio0=net-driver, prio1=app-loop (2 threads, all applets built-in)");
 #if NETLINK_TRANSPORT_SPI
     LOG_INFO("app", "netlink SPI2 slave: 8 KiB RX ring, DMA TX stream");
 #else
@@ -341,6 +362,7 @@ int main()
     kcb.iot_device  = []() -> const char* { return kSecrets.iot_device; };
     kcb.iot_token   = []() -> const char* { return kSecrets.iot_token; };
     kcb.iot_dtls  = []() -> int { return IOT_COAP_DTLS_VALUE ? 1 : 0; };
+    kcb.iot_mqtts = []() -> int { return IOT_MQTT_TLS_VALUE ? 1 : 0; };
     kcb.web_led   = &g_led_web;
     kcb.app_wake  = &app_event;
     kernel::init_runtime(kcb, g_lwip_net);
@@ -362,6 +384,35 @@ int main()
         },
         nullptr);
 
+    // On-demand built-ins: autostart.txt, the console and iot start them with
+    // load(); rpc, iot and both transports keep an exact load/unload lifecycle.
+    g_rpc_component.publish_on_demand();
+    g_iot_component.publish_on_demand();
+    g_coap_component.publish_on_demand();
+    g_mqtt_component.publish_on_demand();
+
+    // Built-in services: LED drivers first, then the heartbeat that toggles one,
+    // then the always-on uart and web components that applets see as running.
+    {
+        kernel::ServiceManager& services = kernel::service_manager();
+        services.add(g_led_heartbeat);
+        services.add(g_heartbeat, 1u << 0);
+        services.add(g_led_web);
+        services.add(g_uart_component);              // slot 3
+        services.add(g_http_component);              // slot 4
+        services.add(g_store_component, 1u << 4);    // needs http
+        services.add(g_site_component, 1u << 4);     // needs http
+        services.bring_up();
+        const int8_t failed = services.failed_index();
+        if (failed >= 0) {
+            LOG_WARN("svc", "service '%s' failed to start (slot %u)",
+                     services.name(static_cast<uint8_t>(failed)),
+                     static_cast<unsigned>(failed));
+        } else {
+            LOG_INFO("svc", "%u services running", static_cast<unsigned>(services.count()));
+        }
+    }
+
     // Paint unused SRAM between heap limit and MSP for ISR watermark tracking.
     {
         const uintptr_t top = static_cast<uintptr_t>(__get_MSP());
@@ -379,11 +430,6 @@ int main()
     kernel::rtos::create_thread(0, [](void*) { g_lwip_net.run(); }, nullptr,
                                 g_net_stack, sizeof(g_net_stack));
     kernel::rtos::create_thread(1, [](void*) {
-        g_led_web.set(false);
-        kernel::event_loop().timer_add(
-            500u, true,
-            [](void*) { g_led_heartbeat.set(!g_led_heartbeat.on()); },
-            nullptr);
         kernel::load_autostart();
         kernel::event_loop().timer_add(
             kernel::boot_policy::kHealthyMs, false,

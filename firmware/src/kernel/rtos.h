@@ -3,7 +3,7 @@
 
 /**
  * @file rtos.h
- * @brief Minimal preemptive Cortex-M4F RTOS kernel for hello_rtos.
+ * @brief Minimal preemptive Cortex-M4F RTOS kernel for the appcore image.
  *
  * Replaces third_party/scmrtos with a lean, self-contained priority bitmap
  * scheduler (up to 8 threads, O(1) dispatch via CLZ/CTZ, lazy FPU context

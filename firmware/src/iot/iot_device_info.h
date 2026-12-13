@@ -10,7 +10,7 @@ namespace cogitor::iot {
 struct DeviceInfoData {
     etl::string_view version  = "0.1.0";
     etl::string_view model    = "STM32F407VET6";
-    etl::string_view app_name = "hello-stm32f4";
+    etl::string_view app_name = "stm32-appcore";
     etl::string_view vendor   = "cogitor";
     etl::string_view protocol = "iot/v1";
     etl::string_view chip     = "STM32F407";

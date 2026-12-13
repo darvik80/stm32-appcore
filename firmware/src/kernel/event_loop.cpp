@@ -16,6 +16,17 @@ EventLoop::EventLoop(const Hooks& hooks) noexcept
 {
 }
 
+KernelTimerId EventLoop::alloc_id() noexcept
+{
+    // g_loop lives in NOLOAD CCMRAM: startup zeroes that range, so the default
+    // next_id_ = 1 is never applied and the first id would be 0. Ids must stay
+    // positive; timer_add() returning 0 means "no free slot".
+    if (next_id_ <= 0) next_id_ = 1;
+    const KernelTimerId id = next_id_++;
+    if (next_id_ <= 0) next_id_ = 1;
+    return id;
+}
+
 KernelTimerId EventLoop::timer_add(uint32_t delay_ms, bool repeat,
                                    KernelCallback cb, void* ctx) noexcept
 {
@@ -24,9 +35,7 @@ KernelTimerId EventLoop::timer_add(uint32_t delay_ms, bool repeat,
 
     for (uint8_t i = 0; i < kMaxTimers; ++i) {
         if (!timers_[i].active) {
-            KernelTimerId id = next_id_++;
-            if (next_id_ <= 0) next_id_ = 1;
-            timers_[i].id        = id;
+            timers_[i].id        = alloc_id();
             timers_[i].due_ms    = now + delay_ms;
             timers_[i].period_ms = delay_ms;
             timers_[i].active    = true;
@@ -34,7 +43,7 @@ KernelTimerId EventLoop::timer_add(uint32_t delay_ms, bool repeat,
             timers_[i].cb        = cb;
             timers_[i].ctx       = ctx;
             if (hooks_.wake) hooks_.wake(hooks_.ctx);
-            return id;
+            return timers_[i].id;
         }
     }
     return 0;
@@ -93,14 +102,12 @@ KernelEventSubId EventLoop::on_event(KernelEvent evt, KernelEventFn cb, void* ct
     if (!cb) return 0;
     for (uint8_t i = 0; i < kMaxListeners; ++i) {
         if (!listeners_[i].active) {
-            KernelEventSubId id = next_id_++;
-            if (next_id_ <= 0) next_id_ = 1;
-            listeners_[i].id     = id;
+            listeners_[i].id     = alloc_id();
             listeners_[i].evt    = evt;
             listeners_[i].active = true;
             listeners_[i].cb     = cb;
             listeners_[i].ctx    = ctx;
-            return id;
+            return listeners_[i].id;
         }
     }
     return 0;

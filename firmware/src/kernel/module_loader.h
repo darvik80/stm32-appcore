@@ -40,6 +40,12 @@ public:
  */
 using NativeModuleFn = const AppletModule* (*)(const char* name, void* ctx);
 
+/** @brief Starts an on-demand built-in; the loader calls it from load(). */
+using BuiltinActivateFn   = int  (*)(const AppletModule* mod, void* ctx) noexcept;
+
+/** @brief Stops an on-demand built-in; the loader calls it from unload(). */
+using BuiltinDeactivateFn = void (*)(const AppletModule* mod, void* ctx) noexcept;
+
 class ModuleLoader {
 public:
     static constexpr uint32_t kMaxSlots    = 12;
@@ -93,6 +99,33 @@ public:
      */
     bool register_stopped(const char* name) noexcept;
 
+    /**
+     * @brief Expose a statically linked component under its applet name.
+     *
+     * The slot reports RUNNING so load(), state(), info() and get_function()
+     * resolve it like a loaded image; the component itself is owned by the
+     * caller. Refused when the name is already running.
+     */
+    bool register_builtin(const AppletModule* mod, uint32_t mem_bytes = 0) noexcept;
+
+    /**
+     * @brief Expose a statically linked component that starts only on demand.
+     *
+     * The slot is created STOPPED. load() calls @p on_start and, on success,
+     * marks it RUNNING; unload() calls @p on_stop and returns it to STOPPED.
+     * Code and static state stay in firmware, so transports and optional
+     * applets keep the runtime load/unload semantics without an image.
+     */
+    bool register_builtin_on_demand(const AppletModule* mod, uint32_t mem_bytes,
+                                    BuiltinActivateFn on_start,
+                                    BuiltinDeactivateFn on_stop, void* ctx) noexcept;
+
+    /**
+     * @brief Retire a statically linked component: the slot drops to STOPPED
+     *        and keeps its name. Refused while dependents hold a reference.
+     */
+    bool unregister_builtin(const char* name) noexcept;
+
     /** @brief Stop every running applet (in dependency-safe order) and free memory. */
     void unload_all() noexcept;
 
@@ -101,6 +134,10 @@ private:
         char                name[APPLET_NAME_CAP]{};
         KernelAppletState   state     = KERNEL_APP_STOPPED;
         bool                loading   = false;
+        bool                builtin   = false;     ///< Statically linked; image memory is ROM.
+        BuiltinActivateFn   activate   = nullptr;  ///< On-demand builtin: start entry point.
+        BuiltinDeactivateFn deactivate = nullptr;  ///< On-demand builtin: stop entry point.
+        void*               hook_ctx   = nullptr;  ///< Owner passed to the hooks (e.g. AppletComponent).
         void*               block     = nullptr;   ///< Heap allocation (nullptr in native test mode).
         uint32_t            mem_bytes = 0;
         const AppletModule* mod       = nullptr;

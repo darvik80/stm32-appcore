@@ -153,6 +153,8 @@ typedef struct KernelConfigApi {
     const char*        (*iot_token)(void);
     KernelIotTransport (*iot_transport)(void);  /* reserved (ABI 4): NULL, transport is chosen at run time */
     int                (*iot_dtls)(void);
+    /** @brief 1 = MQTTS on :8883 with the platform CA, 0 = plain MQTT on :1883 (appended after ABI 4). */
+    int                (*iot_mqtts)(void);
 } KernelConfigApi;
 
 //==============================================================================
@@ -243,6 +245,24 @@ typedef struct KernelTlsConfig {
     const char*    server_name;     ///< Optional SNI for TLS; NULL for DTLS-PSK.
 } KernelTlsConfig;
 
+/**
+ * @brief TLS configuration with server-certificate verification (MQTTS).
+ *
+ * Like KernelTlsConfig, plus a trust anchor. When @p verify is non-zero the
+ * handshake fails unless the chain verifies against @p ca_pem (or the built-in
+ * platform CA when @p ca_pem is NULL) and the leaf matches @p server_name.
+ */
+typedef struct KernelTlsConfigEx {
+    int            is_dtls;         ///< 0 = TLS over TCP, 1 = DTLS over UDP.
+    const char*    psk_identity;
+    const uint8_t* psk_key;
+    uint32_t       psk_key_len;
+    const char*    server_name;     ///< Host name checked against the server certificate.
+    const char*    ca_pem;          ///< PEM trust anchor; NULL selects the built-in platform CA.
+    uint32_t       ca_pem_len;      ///< Length of @p ca_pem in bytes; 0 = strlen().
+    uint32_t       verify;          ///< 1 = require a verified chain and host-name match.
+} KernelTlsConfigEx;
+
 typedef struct KernelTlsCallbacks {
     void (*on_connected)(KernelTlsSession* sess, void* ctx);
     void (*on_recv)(KernelTlsSession* sess, const uint8_t* data, uint32_t len, void* ctx);
@@ -278,6 +298,13 @@ typedef struct KernelCryptoApi {
     int32_t           (*tls_send)(KernelTlsSession* sess, const uint8_t* data, uint32_t len);
     /** @brief Close and free a TLS/DTLS session (does not close the underlying socket if caller owns it). */
     void              (*tls_close)(KernelTlsSession* sess);
+    /**
+     * @brief Wrap a socket with optional certificate verification (appended after ABI 4).
+     *
+     * Applets built against the earlier table never read this slot.
+     */
+    KernelTlsSession* (*tls_wrap_ex)(KernelSocket sock, const KernelTlsConfigEx* cfg,
+                                     const KernelTlsCallbacks* cb, void* ctx);
 } KernelCryptoApi;
 
 //==============================================================================

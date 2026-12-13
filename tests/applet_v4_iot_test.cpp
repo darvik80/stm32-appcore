@@ -78,6 +78,10 @@ struct IotTestHost {
     uint32_t             now = 1000;
     int                  led = 0;
     int                  dtls = 0;
+    int                  mqtts = 0;
+    int                  tls_verify_seen = 0;
+    std::string          tls_host_seen;
+    char                 tls_dummy = 0;
     kernel::EventLoop    loop;
     MockNetDriver        drv;
     kernel::NetMux       mux{&drv};
@@ -151,6 +155,13 @@ struct IotTestHost {
         cfg_api.iot_device    = []() { return "stm32"; };
         cfg_api.iot_token     = []() { return "tok_secret"; };
         cfg_api.iot_dtls      = []() { return active->dtls; };
+        cfg_api.iot_mqtts     = []() { return active->mqtts; };
+        crypto_api.tls_wrap_ex = [](KernelSocket, const KernelTlsConfigEx* c,
+                                    const KernelTlsCallbacks*, void*) -> KernelTlsSession* {
+            active->tls_verify_seen = static_cast<int>(c->verify);
+            active->tls_host_seen   = c->server_name ? c->server_name : "";
+            return reinterpret_cast<KernelTlsSession*>(&active->tls_dummy);
+        };
 
         fs_api.mounted = [](KernelVolume) { return 1; };
         fs_api.open_read = [](KernelVolume, const char* path, uint32_t* size) {
@@ -566,6 +577,24 @@ TEST_CASE("iot.app over mqtt.app: connects, subscribes, and serves led RPC") {
 
 // Transport is chosen at run time: whichever transport applet runs, iot.app uses it.
 
+TEST_CASE("iot.app uses MQTTS + platform CA when iot_mqtts is on") {
+    IotTestHost h;
+    h.mqtts = 1;
+
+    char err[64] = {};
+    REQUIRE(h.loader.load("mqtt", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+
+    h.advance_ms(60);
+    CHECK(h.drv.last_proto == KERNEL_PROTO_TCP);
+    CHECK(h.drv.last_host == "iot-mqtt.cogitor.dev");
+    CHECK(h.drv.last_port == 8883);
+    CHECK(h.tls_verify_seen == 1);
+    CHECK(h.tls_host_seen == "iot-mqtt.cogitor.dev");
+    // CONNECT waits for the TLS handshake on the wrapped socket.
+    CHECK(h.drv.sent.empty());
+}
+
 TEST_CASE("iot.app with no transport running starts coap.app") {
     IotTestHost h;
     char err[64] = {};
@@ -574,14 +603,33 @@ TEST_CASE("iot.app with no transport running starts coap.app") {
     CHECK(h.loader.state("mqtt") == KERNEL_APP_STOPPED);
 }
 
-TEST_CASE("when both transports run, iot.app prefers coap.app") {
+TEST_CASE("when both transports run, iot.app keeps coap.app and stops mqtt.app") {
     IotTestHost h;
     char err[64] = {};
     REQUIRE(h.loader.load("mqtt", err, sizeof err));
     REQUIRE(h.loader.load("coap", err, sizeof err));
     REQUIRE(h.loader.load("iot", err, sizeof err));
+    CHECK(h.loader.state("coap") == KERNEL_APP_RUNNING);
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_STOPPED);
     h.advance_ms(60);
     REQUIRE(!h.drv.sent.empty());
+    CHECK(h.drv.last_proto == KERNEL_PROTO_UDP);
+}
+
+TEST_CASE("a transport started while iot runs is stopped again") {
+    IotTestHost h;
+    char err[64] = {};
+    REQUIRE(h.loader.load("iot", err, sizeof err));   // iot starts coap itself
+    h.advance_ms(60);
+    REQUIRE(h.loader.state("coap") == KERNEL_APP_RUNNING);
+    REQUIRE(h.drv.last_proto == KERNEL_PROTO_UDP);
+
+    // autostart.txt leftover or console !START brings up the idle transport too.
+    REQUIRE(h.loader.load("mqtt", err, sizeof err));
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
+    h.advance_ms(80);   // deferred stop of the second transport
+    CHECK(h.loader.state("coap") == KERNEL_APP_RUNNING);
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_STOPPED);
     CHECK(h.drv.last_proto == KERNEL_PROTO_UDP);
 }
 

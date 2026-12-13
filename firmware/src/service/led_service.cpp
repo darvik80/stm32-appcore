@@ -15,3 +15,14 @@ void LedService::toggle()
 {
     set(!on_);
 }
+
+bool LedService::start() noexcept
+{
+    set(on_);
+    return true;
+}
+
+void LedService::stop() noexcept
+{
+    set(false);
+}

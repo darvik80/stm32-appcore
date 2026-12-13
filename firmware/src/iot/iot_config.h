@@ -26,6 +26,11 @@ namespace cogitor::iot {
 #ifndef IOT_COAP_DTLS_VALUE
 #define IOT_COAP_DTLS_VALUE 1
 #endif
+// MQTT security, reported to iot.app through the kernel config (iot_mqtts):
+// 1 = MQTTS (TLS 1.2, platform CA, :8883), 0 = plain TCP (:1883).
+#ifndef IOT_MQTT_TLS_VALUE
+#define IOT_MQTT_TLS_VALUE 1
+#endif
 #ifndef IOT_TLS_VALUE
 #define IOT_TLS_VALUE 0
 #endif

@@ -2,7 +2,7 @@
 #define ETL_PROFILE_H
 
 //------------------------------------------------------------------------------
-// ETL profile for hello_rtos and the host tests.
+// ETL profile for appcore and the host tests.
 //
 // ETL picks this file up through the include path (firmware/src/) before it chooses
 // its own defaults. The same profile is used for the firmware and the host

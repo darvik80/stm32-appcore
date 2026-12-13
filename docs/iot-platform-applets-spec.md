@@ -1,6 +1,6 @@
 # ТЗ: Applets на STM32F4 ↔ Cogitor IoT Platform
 
-Версия: v1.1 · Прошивка: `hello-stm32f4` (STM32F407VET6)
+Версия: v1.1 · Прошивка: `stm32-appcore` (STM32F407VET6)
 
 Базовый контракт платформы — тот же, что у
 [`embed-framework` / `iot-platform-embed-applets-spec.md`](../../embed-framework/docs/iot-platform-embed-applets-spec.md)
@@ -14,21 +14,20 @@
 
 ## 1. Главное отличие: `kind = external`
 
-На STM32 апплеты — ELF-образы в LittleFS `/flash/apps/<name>.app` (+
-`<name>.json`). Они **не** вшиты в прошивку ядра.
+На STM32 апплеты собираются в прошивку (FLASH) и публикуются в таблице загрузчика как встроенные компоненты; платформа по-прежнему видит их как `kind = external`. `uart`, `http`, `store`, `site` — постоянные слоты, `iot`, `coap`, `mqtt`, `rpc` — слоты по требованию: `load()` активирует точку входа, `unload()` — `deinit`. Образы `.app` из `/flash/apps/` исполняются только для имён, которых нет в прошивке; для встроенных имён файл на флеше не используется.
 
 | Поле | STM32 |
 |---|---|
 | `kind` | всегда `"external"` |
 | `role` | `core` = `iot`; `transport` = `mqtt`/`coap`; остальное `normal` |
-| Install / Update | RPC `applet` `install-*` (чанки) → файл на `/flash` |
+| Install / Update | RPC `applet` `install-*` (чанки) → файл на `/flash`; для встроенных имён он не исполняется, обновление — только перепрошивкой ядра |
 | `update` action | `501 not implemented` (используйте `install-*`) |
 | `create` | `501 not implemented` |
-| `destroy` / `remove` | удаляет `.app` (+ `.json`); только если `stopped` |
+| `destroy` / `remove` | удаляет `.app` (+ `.json`); слот встроенного компонента не меняется |
 | Desired `apps` | **не применяется** (локальный autostart.txt) |
 
 Список апплетов в образе поставки: `uart`, `http`, `store`, `site`, `iot`,
-`coap`, `mqtt`, `rpc`. Отдельных `led` / `garland` / `lua` нет.
+`coap`, `mqtt`, `rpc` — все встроены. Отдельных `led` / `garland` / `lua` нет.
 
 ---
 
@@ -128,7 +127,7 @@
 Без ветвления по семейству. Capability-based:
 
 * Switch transport при наличии `transport.available`.
-* Remove / Install — для `kind=external` (у STM32 все такие).
+* Remove / Install — для `kind=external`; на STM32 образы встроенных имён не исполняются (только старые ядра).
 * Stop/Restart disabled для `role=core` и transport / `refs>0`.
 * Форма конфига только из `info.manifest.properties` → `config-set`.
 
@@ -141,5 +140,5 @@
 3. `stop mqtt|coap` → `409 use transport.set`; `transport.set` → hot-switch.
 4. Desired `apps` не поднимает апплеты после reboot.
 5. `config-set` для `iot` пишет `/flash/cfg/iot.json`; чужие ключи → 400.
-6. `install-*` обновляет `.app`/`.json`; `update` → 501.
+6. `install-*` пишет `.app`/`.json`; для встроенных имён он не меняет исполняемый код (нужна перепрошивка); `update` → 501.
 7. Safe mode держит `iot` online.

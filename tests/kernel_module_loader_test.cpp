@@ -20,6 +20,20 @@ int g_site_inits   = 0;
 int g_site_deinits = 0;
 int g_routes       = 0;
 int g_fail_init_rc = 0;
+int g_lazy_inits   = 0;
+int g_lazy_deinits = 0;
+int g_lazy_rc      = 0;
+
+int lazy_activate(const AppletModule*, void*) noexcept
+{
+    ++g_lazy_inits;
+    return g_lazy_rc;
+}
+
+void lazy_deactivate(const AppletModule*, void*) noexcept
+{
+    ++g_lazy_deinits;
+}
 
 int fake_reg_route(const char*) { return ++g_routes; }
 int fake_route_count()          { return g_routes; }
@@ -92,6 +106,8 @@ struct TestRig {
     {
         g_http_inits = g_http_deinits = g_site_inits = g_site_deinits = g_routes = 0;
         g_fail_init_rc = 0;
+        g_lazy_inits = g_lazy_deinits = 0;
+        g_lazy_rc = 0;
         s_loader = &loader;
 
         applet_api.load         = [](const char* n, char* e, uint32_t c) { return s_loader->load(n, e, c) ? 1 : 0; };
@@ -201,6 +217,137 @@ TEST_CASE("missing image and wrong ABI are rejected")
     CHECK_FALSE(rig.loader.load("legacy", err, sizeof err));
     CHECK(rig.loader.state("legacy") == KERNEL_APP_FAILED);
     CHECK(std::strstr(err, "ABI") != nullptr);
+}
+
+TEST_CASE("a builtin slot runs, resolves exports and refuses load and unload")
+{
+    TestRig rig;
+    char err[64] = "";
+
+    CHECK_FALSE(rig.loader.unregister_builtin("http"));
+    REQUIRE(rig.loader.register_builtin(&kHttpMod, 4096));
+    CHECK(rig.loader.state("http") == KERNEL_APP_RUNNING);
+    CHECK(rig.loader.get_function("http", "http.v1") == &g_http_api);
+
+    KernelAppletStatus st{};
+    REQUIRE(rig.loader.info(0, &st));
+    CHECK(std::strcmp(st.name, "http") == 0);
+    CHECK(st.state == KERNEL_APP_RUNNING);
+    CHECK(st.mem_bytes == 4096);
+    CHECK(st.version == KERNEL_VERSION(1, 0, 0));
+
+    // Already running: load is a no-op and the entry point is not called again.
+    REQUIRE(rig.loader.load("http", err, sizeof err));
+    CHECK(g_http_inits == 0);
+
+    // Firmware code cannot be freed by an applet request.
+    CHECK_FALSE(rig.loader.unload("http", err, sizeof err));
+    CHECK(std::strstr(err, "built-in") != nullptr);
+    CHECK(rig.loader.state("http") == KERNEL_APP_RUNNING);
+    CHECK(g_http_deinits == 0);
+
+    // unload_all leaves builtins alone.
+    rig.loader.unload_all();
+    CHECK(rig.loader.state("http") == KERNEL_APP_RUNNING);
+
+    REQUIRE(rig.loader.unregister_builtin("http"));
+    CHECK(rig.loader.state("http") == KERNEL_APP_STOPPED);
+    CHECK_FALSE(rig.loader.unregister_builtin("http"));
+}
+
+TEST_CASE("a dynamic applet resolves a builtin as its dependency")
+{
+    TestRig rig;
+    char err[64] = "";
+
+    REQUIRE(rig.loader.register_builtin(&kHttpMod));
+    REQUIRE(rig.loader.load("site", err, sizeof err));
+    CHECK(g_http_inits == 0);        // the builtin owns its entry point, not load()
+    CHECK(g_site_inits == 1);
+    CHECK(g_routes == 1);            // site reached http.v1 through get_function
+
+    // A dependent holds a reference on the builtin until it is unloaded.
+    CHECK_FALSE(rig.loader.unregister_builtin("http"));
+    REQUIRE(rig.loader.unload("site", err, sizeof err));
+    CHECK(g_site_deinits == 1);
+    CHECK(rig.loader.state("http") == KERNEL_APP_RUNNING);
+    REQUIRE(rig.loader.unregister_builtin("http"));
+}
+
+TEST_CASE("a builtin cannot take a name that is already running")
+{
+    TestRig rig;
+    char err[64] = "";
+
+    REQUIRE(rig.loader.load("site", err, sizeof err));   // loads http as a dependency
+    CHECK_FALSE(rig.loader.register_builtin(&kHttpMod));
+    CHECK(rig.loader.state("http") == KERNEL_APP_RUNNING);
+    CHECK(g_http_inits == 1);
+}
+
+TEST_CASE("an on-demand builtin starts on load and stops on unload")
+{
+    TestRig rig;
+    char err[64] = "";
+
+    REQUIRE(rig.loader.register_builtin_on_demand(&kHttpMod, 512,
+                                                  lazy_activate, lazy_deactivate, nullptr));
+    CHECK(rig.loader.state("http") == KERNEL_APP_STOPPED);
+
+    KernelAppletStatus st{};
+    REQUIRE(rig.loader.info(0, &st));
+    CHECK(std::strcmp(st.name, "http") == 0);
+    CHECK(st.state == KERNEL_APP_STOPPED);
+    CHECK(st.mem_bytes == 512);
+
+    REQUIRE(rig.loader.load("http", err, sizeof err));
+    CHECK(g_lazy_inits == 1);
+    CHECK(rig.loader.state("http") == KERNEL_APP_RUNNING);
+    CHECK(rig.loader.get_function("http", "http.v1") == &g_http_api);
+
+    // Already running: the hook is not called a second time.
+    REQUIRE(rig.loader.load("http", err, sizeof err));
+    CHECK(g_lazy_inits == 1);
+
+    REQUIRE(rig.loader.unload("http", err, sizeof err));
+    CHECK(g_lazy_deinits == 1);
+    CHECK(rig.loader.state("http") == KERNEL_APP_STOPPED);
+
+    // unload_all never touches a builtin, running or stopped.
+    rig.loader.unload_all();
+    CHECK(rig.loader.state("http") == KERNEL_APP_STOPPED);
+}
+
+TEST_CASE("a failed on-demand builtin reports failure and can retry")
+{
+    TestRig rig;
+    char err[64] = "";
+    g_lazy_rc = -3;
+
+    REQUIRE(rig.loader.register_builtin_on_demand(&kHttpMod, 0,
+                                                  lazy_activate, lazy_deactivate, nullptr));
+    CHECK_FALSE(rig.loader.load("http", err, sizeof err));
+    CHECK(rig.loader.state("http") == KERNEL_APP_FAILED);
+    CHECK(std::strstr(err, "init failed") != nullptr);
+    CHECK(g_lazy_inits == 1);
+    CHECK(g_lazy_deinits == 0);
+
+    g_lazy_rc = 0;
+    REQUIRE(rig.loader.load("http", err, sizeof err));
+    CHECK(rig.loader.state("http") == KERNEL_APP_RUNNING);
+    CHECK(g_lazy_inits == 2);
+}
+
+TEST_CASE("an on-demand builtin cannot take a running name")
+{
+    TestRig rig;
+    char err[64] = "";
+
+    REQUIRE(rig.loader.load("site", err, sizeof err));   // loads http as a dependency
+    CHECK_FALSE(rig.loader.register_builtin_on_demand(&kHttpMod, 0,
+                                                      lazy_activate, lazy_deactivate, nullptr));
+    CHECK(rig.loader.state("http") == KERNEL_APP_RUNNING);
+    CHECK(g_lazy_inits == 0);
 }
 
 } // namespace

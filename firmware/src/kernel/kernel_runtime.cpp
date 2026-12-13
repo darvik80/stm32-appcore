@@ -79,6 +79,7 @@ uint32_t       g_irq_saved = 0;
 CCMRAM_BSS EventLoop    g_loop;
 CCMRAM_BSS NetMux       g_mux;
 CCMRAM_BSS ModuleLoader g_loader;
+ServiceManager g_services;
 
 KernelSysApi     g_sys_api{};
 KernelLoopApi    g_loop_api{};
@@ -293,7 +294,7 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     g_hw_api.led_set = [](uint8_t, int on) { if (g_cb.web_led) g_cb.web_led->set(on != 0); };
     g_hw_api.board_info = [](KernelBoardInfo* out) {
         if (!out) return;
-        out->app_name = "hello-stm32f4";
+        out->app_name = "stm32-appcore";
         out->version  = "0.2.0";
         out->vendor   = "cogitor";
         out->model    = "STM32F407VET6";
@@ -309,6 +310,7 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     g_cfg_api.iot_device    = []() -> const char* { return g_cb.iot_device    ? g_cb.iot_device()    : ""; };
     g_cfg_api.iot_token     = []() -> const char* { return g_cb.iot_token     ? g_cb.iot_token()     : ""; };
     g_cfg_api.iot_dtls      = []() -> int         { return g_cb.iot_dtls      ? g_cb.iot_dtls()      : 0; };
+    g_cfg_api.iot_mqtts     = []() -> int         { return g_cb.iot_mqtts     ? g_cb.iot_mqtts()     : 0; };
 
     // 8. FS API
     g_fs_api.mounted = [](KernelVolume v) -> int {
@@ -475,7 +477,7 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     };
     g_root_api.netctl = &g_netctl_api;
 
-    // 13. ModuleLoader (zero baked-in applets!)
+    // 13. ModuleLoader (every applet is a resident builtin; images serve older kernels)
     ModuleLoader::Config mcfg{};
     mcfg.store      = &g_image_store;
     mcfg.kernel_api = &g_root_api;
@@ -489,6 +491,7 @@ const KernelApi* api() noexcept { return &g_root_api; }
 EventLoop&    event_loop() noexcept { return g_loop; }
 NetMux&       net_mux() noexcept { return g_mux; }
 ModuleLoader& module_loader() noexcept { return g_loader; }
+ServiceManager& service_manager() noexcept { return g_services; }
 
 namespace {
 
@@ -546,7 +549,7 @@ void load_autostart() noexcept
 
     if (boot_guard::safe_mode()) {
         // autostart.txt is kept as is: after !BOOT normal the full list comes back.
-        // Applets outside kSafeApps (site, rpc...) stay down until !BOOT normal.
+        // Applets outside kSafeApps (rpc...) stay down until !BOOT normal.
         LOG_WARN("app", "safe mode: autostart.txt ignored, loading uart,http,store,iot");
         load_names(kSafeApps, sizeof kSafeApps / sizeof kSafeApps[0], "safe mode");
         return;

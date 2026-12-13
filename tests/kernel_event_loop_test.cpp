@@ -147,4 +147,20 @@ TEST_CASE("event pub/sub delivers only to matching listeners and supports unsubs
     loop.off_event(s2);
 }
 
+TEST_CASE("the first timer and subscription ids are positive and cancelable")
+{
+    Clock clk{0};
+    kernel::EventLoop loop(make_hooks(clk));
+
+    const auto t = loop.timer_add(10, false, [](void*) {}, nullptr);
+    CHECK(t == 1);
+    CHECK(loop.active_timers() == 1);
+    loop.timer_cancel(t);
+    CHECK(loop.active_timers() == 0);
+
+    const auto s = loop.on_event(KERNEL_EVT_NET_UP, [](KernelEvent, const void*, void*) {}, nullptr);
+    CHECK(s == 2);
+    loop.off_event(s);
+}
+
 } // namespace

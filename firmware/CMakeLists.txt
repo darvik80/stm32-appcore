@@ -6,7 +6,7 @@ if(NOT CMAKE_TOOLCHAIN_FILE)
     "-DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake")
 endif()
 
-project(hello_stm32f4 LANGUAGES C CXX ASM)
+project(stm32_appcore LANGUAGES C CXX ASM)
 
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
@@ -125,14 +125,17 @@ endif()
 #
 #   prio 0 net-driver - lwIP 2.2 raw API (NO_SYS=1), sole owner of USART3, the
 #                       netlink UART to the ESP32-C3 L2 bridge, DHCP and DNS
-#   prio 1 app-loop   - cooperative EventLoop hosting all dynamically loaded
-#                       applets (http, site, store, coap, mqtt, iot) + UartLoader
+#   prio 1 app-loop   - cooperative EventLoop hosting every applet as a firmware-
+#                       resident component (uart, http, store, site, rpc, iot and
+#                       the coap/mqtt transports)
 #
-# Zero application protocols (HTTP, CoAP, MQTT, IoT, cJSON) and zero baked-in
-# applets live in hello_rtos. Kernel provides drivers, LittleFS, mbedTLS crypto,
-# NetMux, ModuleLoader, EventLoop and the lwIP stack via KernelApi (ABI 4).
+# All applets are linked into appcore and registered in the loader table, so the
+# console, autostart and RPC still see them under their applet names; code .app
+# images are built only for older kernels. Zero application protocols live in a
+# separate image: the kernel provides drivers, LittleFS, mbedTLS crypto, NetMux,
+# ModuleLoader, EventLoop and the lwIP stack via KernelApi (ABI 4).
 #------------------------------------------------------------------------------
-add_executable(hello_rtos
+add_executable(appcore
   src/board/startup.c
   src/board/board.cpp
   src/board/flash_config.cpp
@@ -158,27 +161,65 @@ add_executable(hello_rtos
   src/kernel/net_mux.cpp
   src/kernel/kernel_crypto.cpp
   src/kernel/kernel_runtime.cpp
+  src/kernel/service_manager.cpp
+  src/kernel/uart_loader.cpp
+  src/web/web_router.cpp
+  src/web/assets/not_found_page.cpp
+  src/coap/coap_codec.cpp
+  src/mqtt/mqtt_codec.cpp
+  src/mqtt/mqtt_frame.cpp
   src/kernel/rtos.cpp
   src/kernel/rtos_port_cm4f.S
   src/service/led_service.cpp
+  src/service/heartbeat_service.cpp
+  src/service/applet_component.cpp
+  ${REPO_ROOT}/applets/uart/uart_applet.cpp
+  ${REPO_ROOT}/applets/http/http_applet.cpp
+  ${REPO_ROOT}/applets/store/store_applet.cpp
+  ${REPO_ROOT}/applets/site/site_applet.cpp
+  ${REPO_ROOT}/applets/rpc/rpc_applet.cpp
+  ${REPO_ROOT}/applets/iot/iot_applet.cpp
+  ${REPO_ROOT}/applets/coap/coap_applet.cpp
+  ${REPO_ROOT}/applets/mqtt/mqtt_applet.cpp
 )
-configure_fw_target(hello_rtos)
+configure_fw_target(appcore)
+
+# Every applet is a firmware-resident component: the descriptor symbols differ
+# from the applet-image symbols (applet_info) so both builds coexist while the
+# .app files stay installable for older kernels.
+set_source_files_properties(${REPO_ROOT}/applets/uart/uart_applet.cpp PROPERTIES
+  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=uart_applet_info)
+set_source_files_properties(${REPO_ROOT}/applets/http/http_applet.cpp PROPERTIES
+  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=http_applet_info)
+set_source_files_properties(${REPO_ROOT}/applets/store/store_applet.cpp PROPERTIES
+  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=store_applet_info)
+set_source_files_properties(${REPO_ROOT}/applets/site/site_applet.cpp PROPERTIES
+  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=site_applet_info)
+set_source_files_properties(${REPO_ROOT}/applets/rpc/rpc_applet.cpp PROPERTIES
+  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=rpc_applet_info)
+set_source_files_properties(${REPO_ROOT}/applets/iot/iot_applet.cpp PROPERTIES
+  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=iot_applet_info)
+set_source_files_properties(${REPO_ROOT}/applets/coap/coap_applet.cpp PROPERTIES
+  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=coap_applet_info)
+set_source_files_properties(${REPO_ROOT}/applets/mqtt/mqtt_applet.cpp PROPERTIES
+  COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=mqtt_applet_info)
 
 if(NETLINK_TRANSPORT STREQUAL "spi")
-  target_compile_definitions(hello_rtos PRIVATE NETLINK_TRANSPORT_SPI=1)
+  target_compile_definitions(appcore PRIVATE NETLINK_TRANSPORT_SPI=1)
 endif()
 if(SDCARD_SUPPORT)
-  target_compile_definitions(hello_rtos PRIVATE SDCARD_SUPPORT=1)
+  target_compile_definitions(appcore PRIVATE SDCARD_SUPPORT=1)
 else()
-  target_compile_definitions(hello_rtos PRIVATE SDCARD_SUPPORT=0)
+  target_compile_definitions(appcore PRIVATE SDCARD_SUPPORT=0)
 endif()
 
 #------------------------------------------------------------------------------
-# Applets: relocatable programs that the firmware loads into applet RAM (the top of SRAM,
-# ld/STM32F407VE.ld APPLET_RAM). They are not linked into hello_rtos. Every
-# applets/<name>/<name>_applet.cpp is one applet; tools/build_applet.py builds each into
-# build/apps/<name>.app, and tools/publish_apps.py stores them on the on-board flash under
-# /flash/apps/. Target: `applets`.
+# Applet images: relocatable programs for older kernels that still load applets
+# from flash. This firmware links every applet into appcore instead, but keeps
+# building the images so an installation can be downgraded or migrated.
+# tools/build_applet.py builds each applets/<name>/<name>_applet.cpp into
+# build/apps/<name>.app; tools/publish_apps.py stores them on the on-board flash
+# under /flash/apps/. Target: `applets`.
 #------------------------------------------------------------------------------
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(APPLET_IMAGE_DIR ${CMAKE_BINARY_DIR}/apps)
@@ -204,29 +245,47 @@ add_custom_command(
 )
 add_custom_target(applets DEPENDS ${APPLET_IMAGES})
 
-# Zero applets are baked into hello_rtos: applets live on /flash/apps/ and can be
-# uploaded over USART2 (tools/uart_upload.py) or HTTP store (tools/publish_apps.py).
+# The images stay installable for older kernels; this firmware ignores them
+# because every applet name is already served by a resident component.
 
 #------------------------------------------------------------------------------
-# mbedTLS 3.6 (third_party/mbedtls) for DTLS 1.2 PSK on CoAPS (:5684).
-# Configuration: src/tls/mbedtls_config.h. Only the library sources that
-# the PSK-only configuration uses are listed; the rest of the library is not
-# built. Upstream: mbedtls-3.6.8 (Apache-2.0 OR GPL-2.0-or-later, see LICENSE).
+# mbedTLS 3.6 (third_party/mbedtls): DTLS 1.2 PSK for CoAPS (:5684) and
+# TLS 1.2 ECDHE-ECDSA + X.509 server verification for MQTTS (:8883).
+# Configuration: src/tls/mbedtls_config.h. Only the library sources that the
+# configuration uses are listed; the rest of the library is not built.
+# Upstream: mbedtls-3.6.8 (Apache-2.0 OR GPL-2.0-or-later, see LICENSE).
 #------------------------------------------------------------------------------
 set(MBEDTLS_DIR ${REPO_ROOT}/third_party/mbedtls)
 set(MBEDTLS_SOURCES
   ${MBEDTLS_DIR}/library/aes.c
+  ${MBEDTLS_DIR}/library/asn1parse.c
+  ${MBEDTLS_DIR}/library/asn1write.c
+  ${MBEDTLS_DIR}/library/base64.c
+  ${MBEDTLS_DIR}/library/bignum.c
+  ${MBEDTLS_DIR}/library/bignum_core.c
+  ${MBEDTLS_DIR}/library/bignum_mod.c
+  ${MBEDTLS_DIR}/library/bignum_mod_raw.c
   ${MBEDTLS_DIR}/library/ccm.c
   ${MBEDTLS_DIR}/library/cipher.c
   ${MBEDTLS_DIR}/library/cipher_wrap.c
   ${MBEDTLS_DIR}/library/constant_time.c
   ${MBEDTLS_DIR}/library/ctr_drbg.c
+  ${MBEDTLS_DIR}/library/ecdh.c
+  ${MBEDTLS_DIR}/library/ecdsa.c
+  ${MBEDTLS_DIR}/library/ecp.c
+  ${MBEDTLS_DIR}/library/ecp_curves.c
   ${MBEDTLS_DIR}/library/entropy.c
   ${MBEDTLS_DIR}/library/entropy_poll.c
   ${MBEDTLS_DIR}/library/error.c
+  ${MBEDTLS_DIR}/library/gcm.c
   ${MBEDTLS_DIR}/library/md.c
   ${MBEDTLS_DIR}/library/memory_buffer_alloc.c
   ${MBEDTLS_DIR}/library/oid.c
+  ${MBEDTLS_DIR}/library/pem.c
+  ${MBEDTLS_DIR}/library/pk.c
+  ${MBEDTLS_DIR}/library/pk_ecc.c
+  ${MBEDTLS_DIR}/library/pk_wrap.c
+  ${MBEDTLS_DIR}/library/pkparse.c
   ${MBEDTLS_DIR}/library/platform.c
   ${MBEDTLS_DIR}/library/platform_util.c
   ${MBEDTLS_DIR}/library/sha256.c
@@ -236,13 +295,15 @@ set(MBEDTLS_SOURCES
   ${MBEDTLS_DIR}/library/ssl_tls.c
   ${MBEDTLS_DIR}/library/ssl_tls12_client.c
   ${MBEDTLS_DIR}/library/ssl_tls12_server.c
+  ${MBEDTLS_DIR}/library/x509.c
+  ${MBEDTLS_DIR}/library/x509_crt.c
 )
-target_sources(hello_rtos PRIVATE ${MBEDTLS_SOURCES})
-target_include_directories(hello_rtos PRIVATE
+target_sources(appcore PRIVATE ${MBEDTLS_SOURCES})
+target_include_directories(appcore PRIVATE
   ${MBEDTLS_DIR}/include
   ${MBEDTLS_DIR}/library
 )
-target_compile_definitions(hello_rtos PRIVATE MBEDTLS_CONFIG_FILE="tls/mbedtls_config.h")
+target_compile_definitions(appcore PRIVATE MBEDTLS_CONFIG_FILE="tls/mbedtls_config.h")
 
 #------------------------------------------------------------------------------
 # lwIP 2.2.0 (third_party/lwip, BSD-3-Clause) with NO_SYS=1 and the raw API.
@@ -276,8 +337,8 @@ set(LWIP_SOURCES
   ${LWIP_DIR}/src/core/ipv4/ip4_addr.c
   ${LWIP_DIR}/src/netif/ethernet.c
 )
-target_sources(hello_rtos PRIVATE ${LWIP_SOURCES})
-target_include_directories(hello_rtos PRIVATE
+target_sources(appcore PRIVATE ${LWIP_SOURCES})
+target_include_directories(appcore PRIVATE
   ${LWIP_DIR}/src/include
   ${CMAKE_CURRENT_SOURCE_DIR}/src/lwip_port
 )
@@ -290,15 +351,16 @@ set_source_files_properties(${LWIP_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-unu
 # needs no stdio.
 #------------------------------------------------------------------------------
 set(LFS_DIR ${REPO_ROOT}/third_party/littlefs)
-target_sources(hello_rtos PRIVATE ${LFS_DIR}/lfs.c ${LFS_DIR}/lfs_util.c)
-target_include_directories(hello_rtos PRIVATE ${LFS_DIR})
-target_compile_definitions(hello_rtos PRIVATE
+target_sources(appcore PRIVATE ${LFS_DIR}/lfs.c ${LFS_DIR}/lfs_util.c)
+target_include_directories(appcore PRIVATE ${LFS_DIR})
+target_compile_definitions(appcore PRIVATE
   LFS_NO_MALLOC LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
 set_source_files_properties(${LFS_DIR}/lfs.c PROPERTIES COMPILE_OPTIONS -Wno-shadow)
 
 # Project-level RTOS config headers (src/) plus the kernel/port headers.
-target_include_directories(hello_rtos PRIVATE
+target_include_directories(appcore PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${REPO_ROOT}/applets                   # applet_util.h for the resident uart component
   ${REPO_ROOT}/shared
   ${REPO_ROOT}/third_party/etl/include   # ETL replaces std; src/etl_profile.h is picked up first
 )
@@ -308,11 +370,11 @@ target_include_directories(hello_rtos PRIVATE
 # it in FLASH, but its write flag makes ld mark that LOAD segment RWE and warn.
 # That is benign on Cortex-M (no MMU/NX; flash is not writable at runtime), so
 # silence just this warning for the RTOS image.
-target_link_options(hello_rtos PRIVATE -Wl,--no-warn-rwx-segments)
+target_link_options(appcore PRIVATE -Wl,--no-warn-rwx-segments)
 
 #------------------------------------------------------------------------------
 #------------------------------------------------------------------------------
-# Wi-Fi and Cogitor IoT credentials (hello_rtos only).
+# Wi-Fi and Cogitor IoT credentials (appcore only).
 #
 # They are NOT compiled into the firmware. The image carries none; the values
 # are written to the device's Flash credentials block by the provision_secrets
@@ -336,13 +398,13 @@ foreach(_var IOT_HOST IOT_PRODUCT IOT_DEVICE IOT_TOKEN)
   endif()
 endforeach()
 
-foreach(_var IOT_COAP_DTLS IOT_TLS IOT_TOPIC_SHORT IOT_LOG_UPLOAD)
+foreach(_var IOT_COAP_DTLS IOT_MQTT_TLS IOT_TLS IOT_TOPIC_SHORT IOT_LOG_UPLOAD)
   set(${_var} "" CACHE STRING "Cogitor IoT ${_var}")
   if(${_var} STREQUAL "" AND NOT "$ENV{${_var}}" STREQUAL "")
     set(${_var} "$ENV{${_var}}")
   endif()
   if(NOT ${_var} STREQUAL "")
-    target_compile_definitions(hello_rtos PRIVATE ${_var}_VALUE=${${_var}})
+    target_compile_definitions(appcore PRIVATE ${_var}_VALUE=${${_var}})
   endif()
 endforeach()
 
@@ -353,15 +415,15 @@ set(UPLOAD_TOKEN "" CACHE STRING "HTTP PUT /fs upload token (empty disables uplo
 if(UPLOAD_TOKEN STREQUAL "" AND NOT "$ENV{UPLOAD_TOKEN}" STREQUAL "")
   set(UPLOAD_TOKEN "$ENV{UPLOAD_TOKEN}")
 endif()
-target_compile_definitions(hello_rtos PRIVATE "WEB_UPLOAD_TOKEN=\"${UPLOAD_TOKEN}\"")
+target_compile_definitions(appcore PRIVATE "WEB_UPLOAD_TOKEN=\"${UPLOAD_TOKEN}\"")
 
 #------------------------------------------------------------------------------
 # Optional "build + flash" targets via OpenOCD.
 #
-# Selecting e.g. `flash_hello_rtos` and building it first rebuilds that image
+# Selecting e.g. `flash_appcore` and building it first rebuilds that image
 # (DEPENDS), then programs the board over SWD and resets it. Works the same from
 # CLion (target dropdown -> Build) and from the console:
-#   cmake --build build/debug --target flash_hello_rtos
+#   cmake --build build/debug --target flash_appcore
 #
 # OPENOCD_PATH (from -D or the environment, e.g. a CLion .env) may be EITHER the
 # openocd executable itself OR a directory to search (its bin/ is checked too);
@@ -400,7 +462,7 @@ if(OPENOCD_EXECUTABLE)
   set(OPENOCD_BOARD_ARGS "-f;interface/stlink.cfg;-f;target/stm32f4x.cfg"
       CACHE STRING "OpenOCD interface/target arguments used by flash_* targets")
 
-  foreach(fw_target hello_rtos)
+  foreach(fw_target appcore)
     add_custom_target(flash_${fw_target}
       COMMAND ${OPENOCD_EXECUTABLE} ${OPENOCD_BOARD_ARGS}
               -c "program $<TARGET_FILE:${fw_target}> verify reset exit"
@@ -418,7 +480,7 @@ endif()
 
 #------------------------------------------------------------------------------
 # provision_secrets: writes the Wi-Fi/IoT credentials block to device Flash
-# (Sector 7, 0x08060000) with OpenOCD. Run after flash_hello_rtos.
+# (Sector 7, 0x08060000) with OpenOCD. Run after flash_appcore.
 # Values are written at configure time to build/.../provision_secrets.env and
 # read by the script, so they never appear on a command line (ninja echoes
 # failing command lines). Only defined when OpenOCD is available.

@@ -277,7 +277,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Upload files/applets over STM32 UART or SWD.")
     parser.add_argument("port", help="Serial port (e.g. COM3) or 'swd' for ST-Link SWD bridge")
     parser.add_argument("--baud", type=int, default=115200)
-    parser.add_argument("--elf", type=pathlib.Path, default=pathlib.Path("firmware/build/debug/hello_rtos.elf"))
+    parser.add_argument("--elf", type=pathlib.Path, default=pathlib.Path("firmware/build/debug/appcore.elf"))
     parser.add_argument("--openocd", default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
 

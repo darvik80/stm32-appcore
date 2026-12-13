@@ -4,7 +4,10 @@
 /**
  * @file kernel_runtime.h
  * @brief Assembles the STM32 microkernel: KernelApi tables (incl. the operator console),
- *        EventLoop, NetMux, ModuleLoader (ABI 4, zero baked-in applets), CryptoApi.
+ *        EventLoop, NetMux, ModuleLoader (ABI 4), ServiceManager, CryptoApi.
+ *        The console, web stack, rpc, iot and both transports are built-in
+ *        components published as applets; the loader table keeps their
+ *        load/unload lifecycle for autostart, the console and RPC.
  */
 
 #include <cstdint>
@@ -14,6 +17,7 @@
 #include "kernel/module_loader.h"
 #include "kernel/net_mux.h"
 #include "kernel/rtos.h"
+#include "kernel/service_manager.h"
 
 class Led;
 
@@ -31,6 +35,7 @@ struct BoardCallbacks {
     const char* (*iot_device)()                 = nullptr;
     const char* (*iot_token)()                  = nullptr;
     int         (*iot_dtls)()                   = nullptr;
+    int         (*iot_mqtts)()                  = nullptr;
     Led*        web_led                         = nullptr;
     kernel::rtos::Event* app_wake               = nullptr;
 };
@@ -44,6 +49,8 @@ const KernelApi* api() noexcept;
 EventLoop&    event_loop() noexcept;
 NetMux&       net_mux() noexcept;
 ModuleLoader& module_loader() noexcept;
+/** @brief Lifecycle table for the firmware's built-in services (static, heap-free). */
+ServiceManager& service_manager() noexcept;
 /**
  * @brief Load applets listed in /flash/apps/autostart.txt (default uart,http,store,site,iot).
  *        In safe mode (see boot_guard.h) loads only the recovery set uart,http,store and
