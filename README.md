@@ -16,14 +16,16 @@
 CMakeLists.txt      общий entry point: собирает все target из корня репозитория
 firmware/      прошивка appcore: src/ (микроядро и транспорт), cmake/, cmsis/, ld/, пресеты
 applets/            исходники апплетов: runtime/, uart/, http/, site/, store/, coap/, mqtt/, iot/, rpc/ (все встроены в прошивку)
-coprocessor/esp32c3/    прошивка моста 802.3 для ESP32-C3 (проект ESP-IDF)
-shared/netlink/     общий контракт и COBS/CRC-кодек: компилируется в оба firmware и в хост-тесты
 tests/              хост-тесты (doctest + CTest), отдельный CMake-проект
 tools/              публикация статики, прошивка через UART/SWD, провижининг
 docs/ site/ third_party/
 ```
 
-Каждый target сохраняет собственную сборку: у `firmware` свои пресеты CMake и кросс-тулчейн, `coprocessor/esp32c3` — проект ESP-IDF, `tests` — сборка хостовым компилятором. Корневой проект сам ничего не компилирует: он оркестрирует эти три сборки (`firmware`, `host-tests`, `esp32c3`) и служит единой точкой входа.
+Мосты Wi-Fi (ESP32-C3 и BW16), общий протокол netlink и STM32-часть канала
+живут в отдельном репозитории **netbridge** и подключаются к прошивке как
+компонент `netbridge::stm32`.
+
+Каждый target сохраняет собственную сборку: у `firmware` свои пресеты CMake и кросс-тулчейн, `tests` — сборка хостовым компилятором. Корневой проект сам ничего не компилирует: он оркестрирует эти две сборки (`firmware`, `host-tests`) и служит единой точкой входа.
 
 ---
 
@@ -386,24 +388,34 @@ python tools/uart_upload.py swd apps
 python tools/publish_site.py <device-ip>
 ```
 
-### Прошивка моста ESP32-C3 (`coprocessor/esp32c3/`)
+### Мост Wi-Fi (репозиторий netbridge)
 
-Отдельный проект ESP-IDF 5.5.1: Wi-Fi STA, прозрачный мост 802.3 и OTA в два слота. Собирается независимо от ядра (из корня те же шаги выполняют `esp32c3` и `esp32c3-flash`):
+Прошивка ESP32-C3 (ESP-IDF 5.5.1: Wi-Fi STA, прозрачный мост 802.3, OTA в два
+слота), прошивка BW16 (RTL8720DN, AmebaD) и общий протокол netlink вынесены в
+отдельный проект netbridge. Там же собираются оба моста:
 
 ```bash
-cd coprocessor/esp32c3
-idf.py set-target esp32c3
-idf.py build
-idf.py -p <port> flash monitor
+# ESP32-C3 (UART по умолчанию, SPI через -DNETLINK_TRANSPORT=spi)
+idf.py -C bridges/esp32c3/app -DNETLINK_TRANSPORT=uart build
+
+# BW16 (Linux/WSL, AmebaD SDK)
+BW16_TRANSPORT=uart bash bridges/bw16/build.sh
 ```
 
-UART1 моста: TX GPIO4 → PB11, RX GPIO5 ← PB10, GND общий. NVS модуля хранит ssid/pass, если `WIFI_CONFIG` пришёл с флагом `SAVE`. Форматы `WIFI_STATUS`, `WIFI_SCAN`, `IF_INFO`, `STATS` и OTA зафиксированы в `shared/netlink/net_link_proto.h`.
+Прошивка подключает STM32-часть канала как компонент `netbridge::stm32`.
+Нужно указать, откуда её взять, через `-DNETBRIDGE_SOURCE_DIR=<checkout>` или
+переменную окружения `NETBRIDGE_SOURCE_DIR`; после публикации репозитория
+достаточно `-DNETBRIDGE_GIT_URL` (тег по умолчанию `v0.1.0`). Компонент
+содержит кодек, выбранный PHY (UART/SPI) и драйвер lwIP-интерфейса; требования
+к заголовкам ядра и lwIP перечислены в его README.
+
+UART1 моста: TX GPIO4 → PB11, RX GPIO5 ← PB10, GND общий. NVS модуля хранит ssid/pass, если `WIFI_CONFIG` пришёл с флагом `SAVE`. Форматы `WIFI_STATUS`, `WIFI_SCAN`, `IF_INFO`, `STATS` и OTA зафиксированы в `netlink/net_link_proto.h` репозитория netbridge.
 
 SPI-канал (вместо UART, собирается с `-DNETLINK_TRANSPORT=spi` на обоих концах): C3 — SPI2 master, STM32 — SPI2 slave. C3 GPIO5 → PB12 (CS), GPIO4 → PB13 (SCK), GPIO3 → PC3 (MOSI), GPIO2 → PB14 (MISO), STM32 PC0 → C3 GPIO10 (READY), GND общий. CS на каждую DMA-транзакцию ~1 КиБ, остаток дополняется `0x00`. C3 клокирует, только пока его TX не пуст или READY высок; раз в 500 мс уходит один пробный чанк, чтобы канал работал и без READY. 10 и 8 МГц на этой разводке давали CRC-ошибки, поэтому шина работает на 5 МГц. Смена скорости в SPI-сборке отключена.
 
 ### Хост-тесты (doctest + CTest)
 
-Ядро (`EventLoop`, `ServiceManager` с `HeartbeatService` и `AppletComponent`, постоянные и стартующие по требованию встроенные слоты `ModuleLoader`, `NetMux`, netlink-кодек и политика default-netif, протокол `UartLoader`, политика безопасного режима `boot_policy`), кодеки и апплеты тестируются на хосте. `lua_pool_test` проверяет аллокатор, `lua_service_test` — привязки `kernel`, ошибки, лимиты и таймаут Lua. Тесты `iot` покрывают оба транспорта и переключение между ними:
+Ядро (`EventLoop`, `ServiceManager` с `HeartbeatService` и `AppletComponent`, постоянные и стартующие по требованию встроенные слоты `ModuleLoader`, `NetMux`, политика default-netif, протокол `UartLoader`, политика безопасного режима `boot_policy`), кодеки и апплеты тестируются на хосте. Тесты netlink-кодека и политики default-netif переехали вместе с кодом в netbridge. `lua_pool_test` проверяет аллокатор, `lua_service_test` — привязки `kernel`, ошибки, лимиты и таймаут Lua. Тесты `iot` покрывают оба транспорта и переключение между ними:
 
 ```bash
 cmake -S tests -B build/host-tests

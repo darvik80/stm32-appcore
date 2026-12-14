@@ -54,10 +54,6 @@ add_executable(host_tests
   kernel_uart_loader_test.cpp
   kernel_boot_policy_test.cpp
   kernel_net_test.cpp
-  net_link_codec_test.cpp
-  tx_ready_gate_test.cpp
-  net_if_select_test.cpp
-  dns_resolve_policy_test.cpp
   kernel_service_manager_test.cpp
   heartbeat_service_test.cpp
   applet_component_test.cpp
@@ -76,7 +72,6 @@ add_executable(host_tests
   ${FIRMWARE_ROOT}/firmware/src/kernel/module_loader.cpp
   ${FIRMWARE_ROOT}/firmware/src/kernel/uart_loader.cpp
   ${FIRMWARE_ROOT}/firmware/src/kernel/net_mux.cpp
-  ${FIRMWARE_ROOT}/shared/netlink/net_link_codec.cpp
   ${FIRMWARE_ROOT}/firmware/src/web/web_router.cpp
   ${FIRMWARE_ROOT}/firmware/src/web/assets/not_found_page.cpp
   ${FIRMWARE_ROOT}/firmware/src/mqtt/mqtt_codec.cpp
@@ -96,7 +91,6 @@ add_executable(host_tests
 
 target_include_directories(host_tests PRIVATE
   ${FIRMWARE_ROOT}/firmware/src      # firmware headers exactly as the cross build sees them
-  ${FIRMWARE_ROOT}/shared                # shared netlink protocol and codec
   ${FIRMWARE_ROOT}/applets                # applet sources, compiled into the applet tests
   ${CMAKE_CURRENT_SOURCE_DIR}            # log_stub.h, applet_fake_host.h
   ${CMAKE_CURRENT_SOURCE_DIR}/os_shim

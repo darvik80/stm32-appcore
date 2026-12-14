@@ -3,20 +3,22 @@ cmake_minimum_required(VERSION 3.21)
 #------------------------------------------------------------------------------
 # Repository-wide build entry.
 #
-# The repository holds three builds that cannot share one CMake tree: the STM32
-# firmware needs arm-none-eabi, the host tests need the machine compiler, and
-# the ESP32-C3 bridge is an ESP-IDF project. This project orchestrates them:
-# each sub-build keeps its own CMakeLists.txt and presets, and the targets here
-# drive them from the repository root.
+# The repository holds two builds that cannot share one CMake tree: the STM32
+# firmware needs arm-none-eabi, and the host tests need the machine compiler.
+# This project orchestrates them: each sub-build keeps its own CMakeLists.txt
+# and presets, and the targets here drive them from the repository root.
 #
 #   cmake --preset default
-#   cmake --build --preset default            # firmware + host tests + bridge#
+#   cmake --build --preset default            # firmware + host tests
 #   cmake --build build --target firmware     # STM32 only
 #   cmake --build build --target stm32-flash  # firmware + SWD flash
 #   cmake --build build --target stm32-provision  # Wi-Fi/IoT block to Flash
 #   cmake --build build --target host-tests   # host tests build
 #   cmake --build build --target host-test-run
-#   cmake --build build --target esp32c3      # requires ESP-IDF (see below)
+#
+# The Wi-Fi bridges (ESP32-C3, BW16) live in the netbridge repository and are
+# built from there; the firmware consumes netbridge::stm32 (see
+# firmware/CMakeLists.txt, NETBRIDGE_SOURCE_DIR).
 #
 # Sub-builds are configured on every invocation so that preset and credential
 # changes (CMakeUserPresets.json, .env) are picked up without a manual clean.
@@ -28,12 +30,11 @@ get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}" ABSOLUTE)
 
 option(BUILD_FIRMWARE "Build the STM32 firmware" ON)
 option(BUILD_HOST_TESTS "Build the host unit tests" ON)
-option(BUILD_ESP32C3 "Build the ESP32-C3 bridge when ESP-IDF is available" ON)
 
 # One physical link per bench: the UART and the SPI firmware cannot run at the
-# same time, so both ends are configured with this single value.
+# same time, so the firmware and the bridge image use this single value.
 set(NETLINK_TRANSPORT "uart" CACHE STRING
-    "netlink physical link for STM32 and ESP32-C3: uart or spi")
+    "netlink physical link for the STM32 and the bridge: uart or spi")
 if(NOT NETLINK_TRANSPORT MATCHES "^(uart|spi)$")
   message(FATAL_ERROR "NETLINK_TRANSPORT must be uart or spi")
 endif()
@@ -47,6 +48,11 @@ option(MQTT_SUPPORT "Build the MQTT transport applet into the STM32 firmware" OF
 
 set(STM32_PRESET stm32-debug CACHE STRING
     "Configure and build preset in firmware")
+
+# The firmware links netbridge::stm32 from its own repository. Point this at a
+# local checkout until the repository URL is published (see firmware/CMakeLists).
+set(NETBRIDGE_SOURCE_DIR "" CACHE PATH
+    "Local netbridge checkout for the firmware component")
 
 # The toolchain, OpenOCD and provisioning secrets live in the per-machine
 # firmware/CMakeUserPresets.json, as the environment of a preset that
@@ -94,6 +100,10 @@ if(CMAKE_MAKE_PROGRAM)
   set(_make_program_args "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}")
 endif()
 set(_netlink_args "-DNETLINK_TRANSPORT=${NETLINK_TRANSPORT}")
+set(_netbridge_args "")
+if(NETBRIDGE_SOURCE_DIR)
+  list(APPEND _netbridge_args "-DNETBRIDGE_SOURCE_DIR=${NETBRIDGE_SOURCE_DIR}")
+endif()
 set(_sdcard_args "-DSDCARD_SUPPORT=${SDCARD_SUPPORT}")
 set(_lua_args "-DLUA_SUPPORT=${LUA_SUPPORT}")
 set(_applet_args "-DSTORE_SUPPORT=${STORE_SUPPORT}" "-DSITE_SUPPORT=${SITE_SUPPORT}"
@@ -104,7 +114,7 @@ set(_applet_args "-DSTORE_SUPPORT=${STORE_SUPPORT}" "-DSITE_SUPPORT=${SITE_SUPPO
 #------------------------------------------------------------------------------
 if(BUILD_FIRMWARE)
   add_custom_target(firmware
-    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args} ${_lua_args} ${_applet_args}
+    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_netbridge_args} ${_sdcard_args} ${_lua_args} ${_applet_args}
     COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
             --target appcore
     WORKING_DIRECTORY "${REPO_ROOT}/firmware"
@@ -117,7 +127,7 @@ if(BUILD_FIRMWARE)
   # wrappers configure first and then build the sub-project target. Flashing
   # itself still needs an explicit command from the user.
   add_custom_target(stm32-flash
-    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args} ${_lua_args} ${_applet_args}
+    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_netbridge_args} ${_sdcard_args} ${_lua_args} ${_applet_args}
     COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
             --target flash_appcore
     WORKING_DIRECTORY "${REPO_ROOT}/firmware"
@@ -127,7 +137,7 @@ if(BUILD_FIRMWARE)
   )
 
   add_custom_target(stm32-provision
-    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_sdcard_args} ${_lua_args} ${_applet_args}
+    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args} ${_netlink_args} ${_netbridge_args} ${_sdcard_args} ${_lua_args} ${_applet_args}
     COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
             --target provision_secrets
     WORKING_DIRECTORY "${REPO_ROOT}/firmware"
@@ -167,105 +177,12 @@ if(BUILD_HOST_TESTS)
 endif()
 
 #------------------------------------------------------------------------------
-# ESP32-C3 bridge (coprocessor/esp32c3)
-#
-# ESP-IDF is located through IDF_PATH (cache variable or environment). Its
-# export script supplies the toolchain and Python environment; idf.py then
-# builds the project in its own build tree. Without ESP-IDF the target is
-# skipped and the rest of the repository still builds.
+# The ESP32-C3 and BW16 bridge images are built from the netbridge repository
+# (bridges/esp32c3, bridges/bw16), which also owns the shared wire protocol and
+# the netbridge::stm32 component this firmware links against.
 #------------------------------------------------------------------------------
-if(BUILD_ESP32C3)
-  set(IDF_PATH "" CACHE PATH
-      "ESP-IDF root directory (defaults to the IDF_PATH environment variable)")
-  set(IDF_PORT "" CACHE STRING
-      "Serial port for esp32c3-flash, e.g. COM6")
-
-  set(_idf_root "$ENV{IDF_PATH}")
-  if(IDF_PATH)
-    set(_idf_root "${IDF_PATH}")
-  endif()
-
-  if(WIN32)
-    set(_idf_export "${_idf_root}/export.bat")
-  else()
-    set(_idf_export "${_idf_root}/export.sh")
-  endif()
-
-  if(_idf_root AND EXISTS "${_idf_export}")
-    message(STATUS "ESP-IDF: ${_idf_root}")
-
-    # Batch/shell wrappers hide the export step: the rest of the command line
-    # stays a plain idf.py call with the repository's forward-slash paths.
-    function(write_idf_script name idf_args)
-      if(WIN32)
-        set(_script "${CMAKE_BINARY_DIR}/${name}.bat")
-        file(WRITE "${_script}"
-"@echo off
-rem Generated by CMake for the repository build targets; do not edit.
-set MSYSTEM=
-call \"${_idf_export}\" >nul 2>&1
-if errorlevel 1 exit /b 1
-idf.py -C \"${REPO_ROOT}/coprocessor/esp32c3\" ${idf_args}
-")
-      else()
-        set(_script "${CMAKE_BINARY_DIR}/${name}.sh")
-        file(WRITE "${_script}"
-"#!/usr/bin/env bash
-# Generated by CMake for the repository build targets; do not edit.
-set -e
-. \"${_idf_export}\" >/dev/null 2>&1
-idf.py -C \"${REPO_ROOT}/coprocessor/esp32c3\" ${idf_args}
-")
-        file(CHMOD "${_script}" PERMISSIONS
-             OWNER_READ OWNER_WRITE OWNER_EXECUTE
-             GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
-      endif()
-      set(${name}_SCRIPT "${_script}" PARENT_SCOPE)
-    endfunction()
-
-    write_idf_script(idf-build "-DNETLINK_TRANSPORT=${NETLINK_TRANSPORT} build")
-    if(WIN32)
-      add_custom_target(esp32c3
-        COMMAND cmd /c "${idf-build_SCRIPT}"
-        USES_TERMINAL
-        COMMENT "ESP32-C3 bridge (idf.py build)"
-        VERBATIM
-      )
-    else()
-      add_custom_target(esp32c3
-        COMMAND "${idf-build_SCRIPT}"
-        USES_TERMINAL
-        COMMENT "ESP32-C3 bridge (idf.py build)"
-        VERBATIM
-      )
-    endif()
-
-    if(IDF_PORT)
-      write_idf_script(idf-flash "-p ${IDF_PORT} flash")
-      if(WIN32)
-        add_custom_target(esp32c3-flash
-          COMMAND cmd /c "${idf-flash_SCRIPT}"
-          USES_TERMINAL
-          COMMENT "Flashing ESP32-C3 on ${IDF_PORT}"
-          VERBATIM
-        )
-      else()
-        add_custom_target(esp32c3-flash
-          COMMAND "${idf-flash_SCRIPT}"
-          USES_TERMINAL
-          COMMENT "Flashing ESP32-C3 on ${IDF_PORT}"
-          VERBATIM
-        )
-      endif()
-    else()
-      message(STATUS "IDF_PORT not set - esp32c3-flash target disabled "
-                     "(pass -DIDF_PORT=<port>)")
-    endif()
-  else()
-    message(STATUS "ESP-IDF not found - esp32c3 targets disabled. "
-                   "Set -DIDF_PATH=<esp-idf root> or the IDF_PATH environment variable.")
-  endif()
-endif()
+message(STATUS "Wi-Fi bridges are built from netbridge; "
+               "set NETBRIDGE_SOURCE_DIR for the firmware component.")
 
 #------------------------------------------------------------------------------
 # Default build: everything that is enabled.
@@ -273,7 +190,7 @@ endif()
 add_custom_target(everything ALL
   COMMENT "Building every repository target"
 )
-foreach(_t firmware host-tests esp32c3)
+foreach(_t firmware host-tests)
   if(TARGET ${_t})
     add_dependencies(everything ${_t})
   endif()

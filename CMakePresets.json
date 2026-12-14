@@ -4,8 +4,8 @@
   "configurePresets": [
     {
       "name": "default",
-      "displayName": "Repository: firmware + host tests + ESP32-C3",
-      "description": "Orchestrates the firmware, tests and coprocessor/esp32c3 sub-builds. ESP-IDF is taken from IDF_PATH; host presets from tests/CMakeUserPresets.json.",
+      "displayName": "Repository: firmware + host tests",
+      "description": "Orchestrates the firmware and test sub-builds. The Wi-Fi bridges live in netbridge; host presets come from tests/CMakeUserPresets.json.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build"
     }

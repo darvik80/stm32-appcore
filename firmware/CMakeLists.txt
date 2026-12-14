@@ -10,10 +10,10 @@ project(stm32_appcore LANGUAGES C CXX ASM)
 
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
-# Layout: this directory is the repository's main product (the STM32 firmware).
-# Hardware-free sources shared with the host tests and the ESP32-C3 bridge live
-# in ../shared/ (netlink protocol/codec) and src/net/net_if_select.h;
-# ../tests is a separate project with its own presets.
+# Layout: this directory is the main product (the STM32 firmware). The netlink
+# protocol and the STM32 end of the link live in the netbridge repository and
+# are consumed as the netbridge::stm32 component; ../tests is a separate project
+# with its own presets.
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -98,15 +98,33 @@ function(configure_fw_target name)
 endfunction()
 
 #------------------------------------------------------------------------------
-# Netlink physical link. UART and SPI are mutually exclusive: only one PHY is
-# compiled into the image, and the ESP32-C3 bridge must be built the same way.
+# netbridge: the netlink codec, the selected PHY (UART/SPI) and the lwIP netif
+# driver, consumed as a component from its own repository. Point
+# NETBRIDGE_SOURCE_DIR (cache or environment) at a local checkout, or give
+# NETBRIDGE_GIT_URL to fetch the pinned tag. NETLINK_TRANSPORT chooses the PHY
+# and must match the bridge image; netbridge::stm32 forwards the define and the
+# sources into this target.
 #------------------------------------------------------------------------------
-set(NETLINK_TRANSPORT "uart" CACHE STRING
-    "netlink physical link: uart (USART3) or spi (SPI2 slave)")
-if(NETLINK_TRANSPORT STREQUAL "spi")
-  set(NETLINK_LINK_SOURCE src/net/net_link_spi.cpp)
+set(NETBRIDGE_SOURCE_DIR "" CACHE PATH
+    "Local netbridge checkout (used instead of fetching)")
+if(NETBRIDGE_SOURCE_DIR STREQUAL "" AND NOT "$ENV{NETBRIDGE_SOURCE_DIR}" STREQUAL "")
+  set(NETBRIDGE_SOURCE_DIR "$ENV{NETBRIDGE_SOURCE_DIR}")
+endif()
+set(NETBRIDGE_GIT_URL "" CACHE STRING
+    "netbridge repository URL when NETBRIDGE_SOURCE_DIR is not set")
+set(NETBRIDGE_GIT_TAG "v0.1.0" CACHE STRING "netbridge tag to fetch")
+if(NETBRIDGE_SOURCE_DIR)
+  add_subdirectory("${NETBRIDGE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/netbridge")
+elseif(NETBRIDGE_GIT_URL)
+  include(FetchContent)
+  FetchContent_Declare(netbridge
+    GIT_REPOSITORY "${NETBRIDGE_GIT_URL}"
+    GIT_TAG        "${NETBRIDGE_GIT_TAG}")
+  FetchContent_MakeAvailable(netbridge)
 else()
-  set(NETLINK_LINK_SOURCE src/net/net_link_uart.cpp)
+  message(FATAL_ERROR
+    "netbridge location is not set: pass -DNETBRIDGE_SOURCE_DIR=<checkout> "
+    "or -DNETBRIDGE_GIT_URL=<repository> (tag ${NETBRIDGE_GIT_TAG})")
 endif()
 
 #------------------------------------------------------------------------------
@@ -163,12 +181,7 @@ add_executable(appcore
   ${SDCARD_SOURCES}
   src/storage/lfs_volume.cpp
   src/storage/flash_fs.cpp
-  ${NETLINK_LINK_SOURCE}
-  src/net/net_link.cpp
-  src/net/lwip_netifs.cpp
-  src/net/lwip_net_driver.cpp
   src/lwip_port/lwip_port.cpp
-  ${REPO_ROOT}/shared/netlink/net_link_codec.cpp
   src/tls/mbedtls_port.cpp
   src/log.cpp
   src/kernel/event_loop.cpp
@@ -245,6 +258,7 @@ else()
 endif()
 
 configure_fw_target(appcore)
+target_link_libraries(appcore PRIVATE netbridge::stm32)
 
 # Every applet is a firmware-resident component. The descriptor symbol differs
 # from the applet-image symbol (applet_info) so both source layouts can coexist.
@@ -257,9 +271,6 @@ set_source_files_properties(${REPO_ROOT}/applets/iot/iot_applet.cpp PROPERTIES
 set_source_files_properties(${REPO_ROOT}/applets/coap/coap_applet.cpp PROPERTIES
   COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=coap_applet_info)
 
-if(NETLINK_TRANSPORT STREQUAL "spi")
-  target_compile_definitions(appcore PRIVATE NETLINK_TRANSPORT_SPI=1)
-endif()
 if(SDCARD_SUPPORT)
   target_compile_definitions(appcore PRIVATE SDCARD_SUPPORT=1)
 else()
@@ -383,7 +394,6 @@ set_source_files_properties(${LFS_DIR}/lfs.c PROPERTIES COMPILE_OPTIONS -Wno-sha
 target_include_directories(appcore PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${REPO_ROOT}/applets                   # applet_util.h for the resident uart component
-  ${REPO_ROOT}/shared
   ${REPO_ROOT}/third_party/etl/include   # ETL replaces std; src/etl_profile.h is picked up first
 )
 
