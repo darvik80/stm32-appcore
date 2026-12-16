@@ -16,6 +16,7 @@
 #include <new>
 
 #include "applet_util.h"
+#include "console_net_hooks.h"
 #include "kernel/kernel_api.h"
 #include "kernel/uart_loader.h"
 #include "service/lua_config.h"
@@ -74,59 +75,9 @@ bool boot_hook(const char* arg, char* out, size_t cap, void*)
     return g_console->boot_command(arg, out, static_cast<uint32_t>(cap)) != 0;
 }
 
-void add_int(applet_util::Text& t, int32_t v) noexcept
-{
-    if (v < 0) {
-        t.add("-");
-        t.add_uint(static_cast<uint32_t>(-(v + 1)) + 1u);
-    } else {
-        t.add_uint(static_cast<uint32_t>(v));
-    }
-}
-
 bool wifi_hook(const char* arg, char* out, size_t cap, void*)
 {
-    const KernelNetCtlApi* nc = g_k ? g_k->netctl : nullptr;
-    if (!nc || !out || cap == 0) return false;
-
-    const char* cmd = (arg && *arg) ? arg : "status";
-    const bool want_connect    = std::strcmp(cmd, "connect") == 0;
-    const bool want_disconnect = std::strcmp(cmd, "disconnect") == 0;
-    if (!want_connect && !want_disconnect && std::strcmp(cmd, "status") != 0) {
-        applet_util::Text t(out, cap);
-        t.add("usage: !WIFI [status|connect|disconnect]\n");
-        return false;
-    }
-    if (want_connect && nc->wifi_connect() == 0) {
-        applet_util::Text t(out, cap);
-        t.add("wifi connect failed\n");
-        return false;
-    }
-    if (want_disconnect && nc->wifi_disconnect() == 0) {
-        applet_util::Text t(out, cap);
-        t.add("wifi disconnect failed\n");
-        return false;
-    }
-
-    KernelNetCtlStatus s{};
-    if (!nc->status(&s)) {
-        applet_util::Text t(out, cap);
-        t.add("status unavailable\n");
-        return false;
-    }
-
-    applet_util::Text t(out, cap);
-    t.add("!OK ready=").add_uint(s.ready)
-     .add(" wifi=").add(s.associated ? "up" : "down")
-     .add(" ssid=\"").add(reinterpret_cast<const char*>(s.ssid)).add("\"")
-     .add(" rssi=");
-    add_int(t, s.rssi);
-    t.add(" ip=").add(reinterpret_cast<const char*>(s.ip))
-     .add(" baud=").add_uint(s.baud)
-     .add(" seq=").add_uint(s.tx_frames).add("/").add_uint(s.rx_frames)
-     .add(" err=").add_uint(s.crc_errors)
-     .add("\n");
-    return t.ok();
+    return console_net::wifi(g_k, arg, out, cap);
 }
 
 void poll(void*)

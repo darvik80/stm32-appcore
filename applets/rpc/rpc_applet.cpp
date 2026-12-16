@@ -16,6 +16,7 @@
 #include <new>
 
 #include "applet_util.h"
+#include "console_net_hooks.h"
 #include "kernel/kernel_api.h"
 #include "kernel/uart_loader.h"
 #include "rpc/rpc_api.h"
@@ -78,6 +79,11 @@ bool boot_hook(const char* arg, char* out, size_t cap, void*)
     return g_console->boot_command(arg, out, static_cast<uint32_t>(cap)) != 0;
 }
 
+bool wifi_hook(const char* arg, char* out, size_t cap, void*)
+{
+    return console_net::wifi(g_k, arg, out, cap);
+}
+
 char to_upper(char c) noexcept
 {
     return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
@@ -110,7 +116,8 @@ bool command_allowed(const char* line) noexcept
     if (!first_word(line, word, sizeof word)) return false;
     return std::strcmp(word, "PING") == 0 || std::strcmp(word, "LS") == 0 ||
            std::strcmp(word, "APPS") == 0 || std::strcmp(word, "START") == 0 ||
-           std::strcmp(word, "STOP") == 0 || std::strcmp(word, "BOOT") == 0;
+           std::strcmp(word, "STOP") == 0 || std::strcmp(word, "BOOT") == 0 ||
+           std::strcmp(word, "WIFI") == 0;
 }
 
 void copy_reply(char* out, uint32_t cap, const char* text) noexcept
@@ -175,6 +182,7 @@ int rpc_init(const KernelApi* k)
     kernel::UartLoader::Hooks h{};
     h.tx     = tx_hook;          // no set_quiet and no reboot: both are refused above
     h.boot   = boot_hook;
+    h.wifi   = k->netctl ? wifi_hook : nullptr;
     h.fs     = k->fs;
     h.applet = &g_applet;
     g_loader->set_hooks(h);

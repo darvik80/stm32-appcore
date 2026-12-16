@@ -98,7 +98,8 @@ struct FakeBoard {
         };
         h.fs        = &fs;
         h.ctx       = this;
-        h.wifi      = [](const char* arg, char* out, size_t cap, void* c) -> bool {            auto* self = static_cast<FakeBoard*>(c);
+        h.wifi      = [](const char* arg, char* out, size_t cap, void* c) -> bool {
+            auto* self = static_cast<FakeBoard*>(c);
             self->wifi_last_arg = arg;
             if (std::strcmp(arg, "connect") == 0) {
                 ++self->wifi_connect_calls;

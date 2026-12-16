@@ -232,7 +232,7 @@ sequenceDiagram
 | `site` | встроен (сервис) | — | `http` | Статика и `.gz` из `/flash/site/`, HTML 404 (`/flash/site/404.html` или встроенная); включён по умолчанию (`-DSITE_SUPPORT=OFF` убирает) |
 | `coap` | встроен по требованию | `coap.v1` | — | RFC 7252 CoAP + Observe + Block1/Block2, UDP или DTLS 1.2 PSK |
 | `mqtt` | встроен по требованию | `mqtt.v1` | — | MQTT 5.0 (CONNECT/PUBLISH/SUBSCRIBE/PINGREQ), TCP или TLS; выключен по умолчанию (`-DMQTT_SUPPORT=ON`) |
-| `rpc` | встроен по требованию | `rpc.v1` | — | Консоль по RPC (метод `cmd`); выключен по умолчанию (`-DRPC_SUPPORT=ON`) |
+| `rpc` | встроен по требованию | `rpc.v1` | — | Консоль по RPC (метод `cmd`); включён по умолчанию (`-DRPC_SUPPORT=OFF` убирает) |
 | `iot` | встроен по требованию | — | `coap` или `mqtt` (выбирается во время работы) | Клиент Cogitor IoT v1: телеметрия (10 с), NTP, логи, атрибуты, RPC |
 
 «Встроен по требованию» — слот публикуется остановленным; `load()` вызывает точку входа модуля, `unload()` — `deinit`. Код всех восьми имён живёт в FLASH: ни образов, ни их копий в куче нет.
@@ -362,7 +362,7 @@ cmake --build build --target esp32c3-flash  # прошивка моста (ну�
 * Физический канал моста выбирается один раз на оба конца: `-DNETLINK_TRANSPORT=uart` (по умолчанию) или `spi`. Сборки `uart` и `spi` взаимно исключающие — прошивки с разными каналами не соединятся и напишут предупреждение в лог (бит `kFeatureSpi` в HELLO).
 * Поддержка microSD (SDIO) выключена по умолчанию: `-DSDCARD_SUPPORT=ON` собирает стек SDIO и монтирует `/fs`. Без неё `/flash` и апплеты работают как обычно, а том `/fs` просто не смонтирован.
 * Lua включён по умолчанию (`LUA_SUPPORT=1`): `-DLUA_SUPPORT=OFF` убирает интерпретатор, пул 24 КБ и float-printf (Flash −~128 КБ, RAM −~25 КБ). Размер пула и лимиты задаются макросами `LUA_POOL_BYTES`, `LUA_TIMEOUT_MS`, `LUA_MAX_SCRIPT_BYTES`, `LUA_MAX_FS_READ_BYTES`, `LUA_MAX_FS_WRITE_BYTES`; значения по умолчанию — в [`firmware/src/service/lua_config.h`](firmware/src/service/lua_config.h).
-* Апплеты `site`, `coap` и `iot` включены по умолчанию; `store` (загрузка файлов), `rpc` и `mqtt` — выключены, потому что сайт уже лежит на флеше, а платформа работает через CoAP. Переключатели: `-DSTORE_SUPPORT=ON`, `-DSITE_SUPPORT=OFF`, `-DRPC_SUPPORT=ON`, `-DMQTT_SUPPORT=ON`; выключенный апплет не линкуется, его маршруты и запись в таблице загрузчика исчезают. Соответствующие названия пропадают из autostart по умолчанию, а `iot` без `mqtt` всегда выбирает CoAP. Значения по умолчанию — в [`applets/applet_config.h`](applets/applet_config.h).
+* Апплеты `site`, `coap`, `iot` и `rpc` включены по умолчанию; `store` (загрузка файлов) и `mqtt` — выключены, потому что сайт уже лежит на флеше, а платформа работает через CoAP. Переключатели: `-DSTORE_SUPPORT=ON`, `-DSITE_SUPPORT=OFF`, `-DRPC_SUPPORT=OFF`, `-DMQTT_SUPPORT=ON`; выключенный апплет не линкуется, его маршруты и запись в таблице загрузчика исчезают. Соответствующие названия пропадают из autostart по умолчанию, а `iot` без `mqtt` всегда выбирает CoAP. Значения по умолчанию — в [`applets/applet_config.h`](applets/applet_config.h).
 
 ### STM32: команды из каталога таргета
 
@@ -403,13 +403,18 @@ BW16_TRANSPORT=uart bash bridges/bw16/build.sh
 ```
 
 Прошивка подключает STM32-часть канала как компонент `netbridge::stm32`.
-Нужно указать, откуда её взять, через `-DNETBRIDGE_SOURCE_DIR=<checkout>` или
-переменную окружения `NETBRIDGE_SOURCE_DIR`; после публикации репозитория
-достаточно `-DNETBRIDGE_GIT_URL` (тег по умолчанию `v0.1.0`). Компонент
-содержит кодек, выбранный PHY (UART/SPI) и драйвер lwIP-интерфейса; требования
-к заголовкам ядра и lwIP перечислены в его README.
+Локальный checkout задаётся через `-DNETBRIDGE_SOURCE_DIR=<путь>` или
+переменную окружения `NETBRIDGE_SOURCE_DIR`; без него прошивка сама берёт
+опубликованный репозиторий с тегом `v0.2.0` (`NETBRIDGE_GIT_URL`,
+`NETBRIDGE_GIT_TAG` переопределяют адрес и версию). Компонент содержит кодек,
+выбранный PHY (UART/SPI) и драйвер lwIP-интерфейса; требования к заголовкам
+ядра и lwIP перечислены в его README.
 
-UART1 моста: TX GPIO4 → PB11, RX GPIO5 ← PB10, GND общий. NVS модуля хранит ssid/pass, если `WIFI_CONFIG` пришёл с флагом `SAVE`. Форматы `WIFI_STATUS`, `WIFI_SCAN`, `IF_INFO`, `STATS` и OTA зафиксированы в `netlink/net_link_proto.h` репозитория netbridge.
+UART1 моста: TX GPIO7 → PB11, RX GPIO6 ← PB10, GND общий. Канал стартует на
+115200 бит/с; когда обе стороны объявляют поддержку смены скорости,
+`upgrade_baud()` поднимает линию по лестнице тарифов (4.67, 4.2, 2.625 и
+1.5 Мбит/с) и оставляет самый быстрый, прошедший переключение и проверку
+целостности. NVS модуля хранит ssid/pass, если `WIFI_CONFIG` пришёл с флагом `SAVE`. Форматы `WIFI_STATUS`, `WIFI_SCAN`, `IF_INFO`, `STATS` и OTA зафиксированы в `netlink/net_link_proto.h` репозитория netbridge.
 
 SPI-канал (вместо UART, собирается с `-DNETLINK_TRANSPORT=spi` на обоих концах): C3 — SPI2 master, STM32 — SPI2 slave. C3 GPIO5 → PB12 (CS), GPIO4 → PB13 (SCK), GPIO3 → PC3 (MOSI), GPIO2 → PB14 (MISO), STM32 PC0 → C3 GPIO10 (READY), GND общий. CS на каждую DMA-транзакцию ~1 КиБ, остаток дополняется `0x00`. C3 клокирует, только пока его TX не пуст или READY высок; раз в 500 мс уходит один пробный чанк, чтобы канал работал и без READY. 10 и 8 МГц на этой разводке давали CRC-ошибки, поэтому шина работает на 5 МГц. Смена скорости в SPI-сборке отключена.
 

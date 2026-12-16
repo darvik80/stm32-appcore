@@ -100,19 +100,19 @@ endfunction()
 #------------------------------------------------------------------------------
 # netbridge: the netlink codec, the selected PHY (UART/SPI) and the lwIP netif
 # driver, consumed as a component from its own repository. Point
-# NETBRIDGE_SOURCE_DIR (cache or environment) at a local checkout, or give
-# NETBRIDGE_GIT_URL to fetch the pinned tag. NETLINK_TRANSPORT chooses the PHY
-# and must match the bridge image; netbridge::stm32 forwards the define and the
-# sources into this target.
+# NETBRIDGE_SOURCE_DIR (cache or environment) at a local checkout, otherwise
+# the published repository is fetched at NETBRIDGE_GIT_TAG. NETLINK_TRANSPORT
+# chooses the PHY and must match the bridge image; netbridge::stm32 forwards
+# the define and the sources into this target.
 #------------------------------------------------------------------------------
 set(NETBRIDGE_SOURCE_DIR "" CACHE PATH
     "Local netbridge checkout (used instead of fetching)")
 if(NETBRIDGE_SOURCE_DIR STREQUAL "" AND NOT "$ENV{NETBRIDGE_SOURCE_DIR}" STREQUAL "")
   set(NETBRIDGE_SOURCE_DIR "$ENV{NETBRIDGE_SOURCE_DIR}")
 endif()
-set(NETBRIDGE_GIT_URL "" CACHE STRING
+set(NETBRIDGE_GIT_URL "https://github.com/darvik80/netbridge.git" CACHE STRING
     "netbridge repository URL when NETBRIDGE_SOURCE_DIR is not set")
-set(NETBRIDGE_GIT_TAG "v0.1.0" CACHE STRING "netbridge tag to fetch")
+set(NETBRIDGE_GIT_TAG "v0.2.0" CACHE STRING "netbridge tag to fetch")
 if(NETBRIDGE_SOURCE_DIR)
   add_subdirectory("${NETBRIDGE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/netbridge")
 elseif(NETBRIDGE_GIT_URL)
@@ -151,7 +151,7 @@ option(LUA_SUPPORT "Build the Lua scripting service (!LUA)" ON)
 #------------------------------------------------------------------------------
 option(STORE_SUPPORT "Build the upload/format applet (PUT /flash, POST /format)" OFF)
 option(SITE_SUPPORT "Build the static site applet (GET / from /flash/site/)" ON)
-option(RPC_SUPPORT "Build the RPC applet (v1/me/rpc request channel)" OFF)
+option(RPC_SUPPORT "Build the RPC applet (v1/me/rpc request channel)" ON)
 option(MQTT_SUPPORT "Build the MQTT transport applet (alternative to CoAP)" OFF)
 
 #------------------------------------------------------------------------------

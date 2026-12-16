@@ -29,14 +29,14 @@
 
     <g font-size="18" font-weight="600" fill="#0f172a" text-anchor="end">
       <text x="402" y="256">3V3 / VIN</text>
-      <text x="402" y="346">GPIO20 — RX</text>
-      <text x="402" y="436">GPIO21 — TX</text>
+      <text x="402" y="346">GPIO6 — RX</text>
+      <text x="402" y="436">GPIO7 — TX</text>
       <text x="402" y="526">GND</text>
     </g>
     <g font-size="13" fill="#64748b" text-anchor="end">
       <text x="402" y="276">питание модуля</text>
-      <text x="402" y="366">U0RXD, вход</text>
-      <text x="402" y="456">U0TXD, выход</text>
+      <text x="402" y="366">UART1_RX, вход</text>
+      <text x="402" y="456">UART1_TX, выход</text>
     </g>
 
     <!-- ================= STM32F4xx card (right) ================= -->
@@ -66,20 +66,20 @@
       питание модуля — см. памятку
     </text>
 
-    <!-- TX: STM32 PB10 -> ESP GPIO20 -->
+    <!-- TX: STM32 PB10 -> ESP GPIO6 -->
     <line x1="420" y1="340" x2="1080" y2="340" stroke="#2563eb" stroke-width="3.5" marker-start="url(#arrowBlue)"/>
     <circle cx="420" cy="340" r="6" fill="#ffffff" stroke="#2563eb" stroke-width="2.5"/>
     <circle cx="1080" cy="340" r="6" fill="#ffffff" stroke="#2563eb" stroke-width="2.5"/>
     <text x="750" y="328" text-anchor="middle" font-size="16" font-weight="700" fill="#2563eb">
-      PB10 → GPIO20  (STM32 TX → ESP RX)
+      PB10 → GPIO6  (STM32 TX → ESP RX)
     </text>
 
-    <!-- RX: ESP GPIO21 -> STM32 PB11 -->
+    <!-- RX: ESP GPIO7 -> STM32 PB11 -->
     <line x1="420" y1="430" x2="1080" y2="430" stroke="#16a34a" stroke-width="3.5" marker-end="url(#arrowGreen)"/>
     <circle cx="420" cy="430" r="6" fill="#ffffff" stroke="#16a34a" stroke-width="2.5"/>
     <circle cx="1080" cy="430" r="6" fill="#ffffff" stroke="#16a34a" stroke-width="2.5"/>
     <text x="750" y="418" text-anchor="middle" font-size="16" font-weight="700" fill="#16a34a">
-      PB11 ← GPIO21  (ESP TX → STM32 RX)
+      PB11 ← GPIO7  (ESP TX → STM32 RX)
     </text>
 
     <!-- GND -->

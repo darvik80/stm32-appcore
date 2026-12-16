@@ -89,6 +89,9 @@ TEST_CASE("rpc: allowed commands run with or without the leading '!'")
     CHECK(f.run("PING") == "!OK PONG\n");
     CHECK(f.run("!PING") == "!OK PONG\n");
     CHECK(f.run("!APPS").rfind("!OK", 0) == 0);
+    // WIFI needs netctl; without it the hook stays unbound.
+    CHECK(f.run("WIFI status").rfind("!ERR wifi control unavailable", 0) == 0);
+    CHECK(f.run("JOY start").rfind("!ERR command not allowed", 0) == 0);
 }
 
 TEST_CASE("rpc: command names are case-insensitive, so '!ping' is the same as '!PING'")

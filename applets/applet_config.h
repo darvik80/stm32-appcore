@@ -21,7 +21,7 @@
 #endif
 
 #ifndef RPC_SUPPORT
-#define RPC_SUPPORT 0
+#define RPC_SUPPORT 1
 #endif
 
 #ifndef MQTT_SUPPORT

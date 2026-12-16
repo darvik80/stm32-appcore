@@ -43,16 +43,21 @@ option(SDCARD_SUPPORT "Build microSD (SDIO) support into the STM32 firmware" OFF
 option(LUA_SUPPORT "Build the Lua scripting service into the STM32 firmware" ON)
 option(STORE_SUPPORT "Build the upload/format applet into the STM32 firmware" OFF)
 option(SITE_SUPPORT "Build the static site applet into the STM32 firmware" ON)
-option(RPC_SUPPORT "Build the RPC applet into the STM32 firmware" OFF)
+option(RPC_SUPPORT "Build the RPC applet into the STM32 firmware" ON)
 option(MQTT_SUPPORT "Build the MQTT transport applet into the STM32 firmware" OFF)
 
 set(STM32_PRESET stm32-debug CACHE STRING
     "Configure and build preset in firmware")
 
-# The firmware links netbridge::stm32 from its own repository. Point this at a
-# local checkout until the repository URL is published (see firmware/CMakeLists).
+# The firmware links netbridge::stm32 from its own repository. A local checkout
+# (NETBRIDGE_SOURCE_DIR) wins; otherwise the firmware fetches NETBRIDGE_GIT_TAG
+# from NETBRIDGE_GIT_URL (see firmware/CMakeLists.txt).
 set(NETBRIDGE_SOURCE_DIR "" CACHE PATH
     "Local netbridge checkout for the firmware component")
+set(NETBRIDGE_GIT_URL "" CACHE STRING
+    "netbridge repository URL when NETBRIDGE_SOURCE_DIR is empty")
+set(NETBRIDGE_GIT_TAG "" CACHE STRING
+    "netbridge tag to fetch when NETBRIDGE_SOURCE_DIR is empty")
 
 # The toolchain, OpenOCD and provisioning secrets live in the per-machine
 # firmware/CMakeUserPresets.json, as the environment of a preset that
@@ -103,6 +108,12 @@ set(_netlink_args "-DNETLINK_TRANSPORT=${NETLINK_TRANSPORT}")
 set(_netbridge_args "")
 if(NETBRIDGE_SOURCE_DIR)
   list(APPEND _netbridge_args "-DNETBRIDGE_SOURCE_DIR=${NETBRIDGE_SOURCE_DIR}")
+endif()
+if(NETBRIDGE_GIT_URL)
+  list(APPEND _netbridge_args "-DNETBRIDGE_GIT_URL=${NETBRIDGE_GIT_URL}")
+endif()
+if(NETBRIDGE_GIT_TAG)
+  list(APPEND _netbridge_args "-DNETBRIDGE_GIT_TAG=${NETBRIDGE_GIT_TAG}")
 endif()
 set(_sdcard_args "-DSDCARD_SUPPORT=${SDCARD_SUPPORT}")
 set(_lua_args "-DLUA_SUPPORT=${LUA_SUPPORT}")
@@ -182,7 +193,8 @@ endif()
 # the netbridge::stm32 component this firmware links against.
 #------------------------------------------------------------------------------
 message(STATUS "Wi-Fi bridges are built from netbridge; "
-               "set NETBRIDGE_SOURCE_DIR for the firmware component.")
+               "set NETBRIDGE_SOURCE_DIR for a local checkout or rely on the "
+               "pinned tag (firmware/CMakeLists.txt).")
 
 #------------------------------------------------------------------------------
 # Default build: everything that is enabled.

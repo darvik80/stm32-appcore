@@ -53,8 +53,10 @@ void Uart::set_baud(uint32_t baud) const noexcept
 void Uart::write_byte(char c) const noexcept
 {
     USART_TypeDef* const u = regs(instance_);
-    while (!(u->SR & USART_SR_TXE))
-        ;
+    // Bounded wait: a wedged USART must not park the netlink thread forever.
+    for (uint32_t spins = 0; !(u->SR & USART_SR_TXE); ++spins) {
+        if (spins > 1'000'000u) return;
+    }
     u->DR = static_cast<uint8_t>(c);
 }
 
@@ -63,8 +65,10 @@ void Uart::write(const char* data, size_t len) const noexcept
     for (size_t i = 0; i < len; ++i)
         write_byte(data[i]);
 
-    while (!(regs(instance_)->SR & USART_SR_TC))   // last byte left the shifter
-        ;
+    USART_TypeDef* const u = regs(instance_);
+    for (uint32_t spins = 0; !(u->SR & USART_SR_TC); ++spins) {
+        if (spins > 1'000'000u) return;
+    }
 }
 
 bool Uart::read(char& out) const noexcept

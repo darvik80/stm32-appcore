@@ -73,6 +73,9 @@ const char* const kDefaultApps[] = {
 #if SITE_SUPPORT
     "site",
 #endif
+#if RPC_SUPPORT
+    "rpc",
+#endif
     "iot",
 };
 /// Recovery set for safe mode: console, HTTP upload path (store, when built) and iot so the
