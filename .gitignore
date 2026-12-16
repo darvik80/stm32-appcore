@@ -6,4 +6,5 @@ cmake-build-*/
 CMakeUserPresets.json
 __pycache__/
 *.pyc
+*.log
 coprocessor/bw16/out/

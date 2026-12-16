@@ -568,6 +568,13 @@ void publish_telemetry() noexcept
                 sb3.put_json_str(reinterpret_cast<const char*>(nst.ssid));
             }
         }
+        KernelPeerMem pm{};
+        if (g_k->netctl->peer_mem && g_k->netctl->peer_mem(&pm) && pm.valid) {
+            sb3.puts(",\"bridgeHeapFree\":");
+            sb3.put_u64(pm.heap_free);
+            sb3.puts(",\"bridgeHeapMin\":");
+            sb3.put_u64(pm.heap_min_free);
+        }
         sb3.put('}');
         iot_send("/v1/t", "v1/me/t", sb3.data, sb3.len, false);
     }

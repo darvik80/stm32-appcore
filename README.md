@@ -359,7 +359,7 @@ cmake --build build --target esp32c3-flash  # прошивка моста (ну�
 * Хост-пресет выбирается автоматически: `host-local` из `tests/CMakeUserPresets.json`, если он там объявлен, иначе `host`. Переопределяется через `-DHOST_TEST_PRESET=<preset>`.
 * Пресет STM32 по умолчанию `stm32-debug`, переопределяется через `-DSTM32_PRESET=stm32-release`.
 * Корень передаёт найденный `CMAKE_MAKE_PROGRAM` (ninja) в под-сборки; если ninja не в `PATH` при конфигурации корня, задайте его явно: `-DCMAKE_MAKE_PROGRAM=<path>`.
-* Физический канал моста выбирается один раз на оба конца: `-DNETLINK_TRANSPORT=uart` (по умолчанию) или `spi`. Сборки `uart` и `spi` взаимно исключающие — прошивки с разными каналами не соединятся и напишут предупреждение в лог (бит `kFeatureSpi` в HELLO).
+* Физический канал **хоста** (STM32) выбирается через `-DNETLINK_TRANSPORT=uart` (по умолчанию) или `spi`. Образ моста ESP32-C3 dual-listen: слушает оба PHY и блокируется на том, по которому пришёл HELLO (SPI предпочтительнее UART). Сборки `uart`/`spi` на STM32 по-прежнему взаимоисключающие.
 * Поддержка microSD (SDIO) выключена по умолчанию: `-DSDCARD_SUPPORT=ON` собирает стек SDIO и монтирует `/fs`. Без неё `/flash` и апплеты работают как обычно, а том `/fs` просто не смонтирован.
 * Lua включён по умолчанию (`LUA_SUPPORT=1`): `-DLUA_SUPPORT=OFF` убирает интерпретатор, пул 24 КБ и float-printf (Flash −~128 КБ, RAM −~25 КБ). Размер пула и лимиты задаются макросами `LUA_POOL_BYTES`, `LUA_TIMEOUT_MS`, `LUA_MAX_SCRIPT_BYTES`, `LUA_MAX_FS_READ_BYTES`, `LUA_MAX_FS_WRITE_BYTES`; значения по умолчанию — в [`firmware/src/service/lua_config.h`](firmware/src/service/lua_config.h).
 * Апплеты `site`, `coap`, `iot` и `rpc` включены по умолчанию; `store` (загрузка файлов) и `mqtt` — выключены, потому что сайт уже лежит на флеше, а платформа работает через CoAP. Переключатели: `-DSTORE_SUPPORT=ON`, `-DSITE_SUPPORT=OFF`, `-DRPC_SUPPORT=OFF`, `-DMQTT_SUPPORT=ON`; выключенный апплет не линкуется, его маршруты и запись в таблице загрузчика исчезают. Соответствующие названия пропадают из autostart по умолчанию, а `iot` без `mqtt` всегда выбирает CoAP. Значения по умолчанию — в [`applets/applet_config.h`](applets/applet_config.h).
@@ -395,10 +395,10 @@ python tools/publish_site.py <device-ip>
 отдельный проект netbridge. Там же собираются оба моста:
 
 ```bash
-# ESP32-C3 (UART по умолчанию, SPI через -DNETLINK_TRANSPORT=spi)
-idf.py -C bridges/esp32c3/app -DNETLINK_TRANSPORT=uart build
+# ESP32-C3 (всегда dual-listen UART+SPI, SPI prefer)
+idf.py -C bridges/esp32c3/app build
 
-# BW16 (Linux/WSL, AmebaD SDK)
+# BW16 (Linux/WSL, AmebaD SDK; один PHY на образ)
 BW16_TRANSPORT=uart bash bridges/bw16/build.sh
 ```
 
@@ -416,7 +416,7 @@ UART1 моста: TX GPIO7 → PB11, RX GPIO6 ← PB10, GND общий. Кана
 1.5 Мбит/с) и оставляет самый быстрый, прошедший переключение и проверку
 целостности. NVS модуля хранит ssid/pass, если `WIFI_CONFIG` пришёл с флагом `SAVE`. Форматы `WIFI_STATUS`, `WIFI_SCAN`, `IF_INFO`, `STATS` и OTA зафиксированы в `netlink/net_link_proto.h` репозитория netbridge.
 
-SPI-канал (вместо UART, собирается с `-DNETLINK_TRANSPORT=spi` на обоих концах): C3 — SPI2 master, STM32 — SPI2 slave. C3 GPIO5 → PB12 (CS), GPIO4 → PB13 (SCK), GPIO3 → PC3 (MOSI), GPIO2 → PB14 (MISO), STM32 PC0 → C3 GPIO10 (READY), GND общий. CS на каждую DMA-транзакцию ~1 КиБ, остаток дополняется `0x00`. C3 клокирует, только пока его TX не пуст или READY высок; раз в 500 мс уходит один пробный чанк, чтобы канал работал и без READY. 10 и 8 МГц на этой разводке давали CRC-ошибки, поэтому шина работает на 5 МГц. Смена скорости в SPI-сборке отключена.
+SPI-канал (STM32 с `-DNETLINK_TRANSPORT=spi`; мост C3 dual-listen подхватит SPI сам): C3 — SPI2 master, STM32 — SPI2 slave. C3 GPIO5 → PB12 (CS), GPIO4 → PB13 (SCK), GPIO3 → PC3 (MOSI), GPIO2 → PB14 (MISO), STM32 PC0 → C3 GPIO10 (READY), GND общий. CS на каждую DMA-транзакцию ~1 КиБ, остаток дополняется `0x00`. C3 клокирует, только пока его TX не пуст или READY высок (и пока SPI — активный PHY); раз в 500 мс уходит один пробный чанк, пока скан идёт. 10 и 8 МГц на этой разводке давали CRC-ошибки, поэтому шина работает на 5 МГц. Смена скорости на SPI отключена.
 
 ### Хост-тесты (doctest + CTest)
 
