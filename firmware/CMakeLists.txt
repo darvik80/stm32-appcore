@@ -110,9 +110,16 @@ set(NETBRIDGE_SOURCE_DIR "" CACHE PATH
 if(NETBRIDGE_SOURCE_DIR STREQUAL "" AND NOT "$ENV{NETBRIDGE_SOURCE_DIR}" STREQUAL "")
   set(NETBRIDGE_SOURCE_DIR "$ENV{NETBRIDGE_SOURCE_DIR}")
 endif()
+# embed-dev layout: repo root (stm32-appcore/) sits next to netbridge/.
+if(NETBRIDGE_SOURCE_DIR STREQUAL "")
+  set(_NETBRIDGE_SIBLING "${CMAKE_CURRENT_LIST_DIR}/../../netbridge")
+  if(EXISTS "${_NETBRIDGE_SIBLING}/CMakeLists.txt")
+    set(NETBRIDGE_SOURCE_DIR "${_NETBRIDGE_SIBLING}")
+  endif()
+endif()
 set(NETBRIDGE_GIT_URL "https://github.com/darvik80/netbridge.git" CACHE STRING
     "netbridge repository URL when NETBRIDGE_SOURCE_DIR is not set")
-set(NETBRIDGE_GIT_TAG "v0.2.0" CACHE STRING "netbridge tag to fetch")
+set(NETBRIDGE_GIT_TAG "v0.3.0" CACHE STRING "netbridge tag to fetch")
 if(NETBRIDGE_SOURCE_DIR)
   add_subdirectory("${NETBRIDGE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/netbridge")
 elseif(NETBRIDGE_GIT_URL)
@@ -464,6 +471,10 @@ target_compile_definitions(appcore PRIVATE "WEB_UPLOAD_TOKEN=\"${UPLOAD_TOKEN}\"
 #------------------------------------------------------------------------------
 set(_openocd_hints "")
 set(_openocd_direct "")
+# embed-dev/tools shared OpenOCD (also reachable via D:\tools junction).
+list(APPEND _openocd_hints
+  "${CMAKE_CURRENT_LIST_DIR}/../../tools/xpack-openocd-0.12.0-7"
+  "${CMAKE_CURRENT_LIST_DIR}/../../tools/xpack-openocd-0.12.0-7/bin")
 foreach(_h ${OPENOCD_PATH} "$ENV{OPENOCD_PATH}")
   if(NOT _h)
     continue()
