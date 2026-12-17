@@ -16,11 +16,11 @@ enum class LogLevel : uint8_t {
 };
 
 #ifndef LOG_USE_COLOR
-#define LOG_USE_COLOR 1
+#define LOG_USE_COLOR 1   // match ESP-IDF CONFIG_LOG_COLORS=y
 #endif
 
 #ifndef LOG_MIN_LEVEL
-#define LOG_MIN_LEVEL 0   // Trace
+#define LOG_MIN_LEVEL 0   // Trace in Debug; Release CMake forces 2 (Info)
 #endif
 
 /**
