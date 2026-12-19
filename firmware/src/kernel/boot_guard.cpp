@@ -5,7 +5,7 @@
 
 #include "kernel/boot_policy.h"
 #include "log.h"
-#include "stm32f4xx.h"
+#include "chip.h"
 
 namespace kernel::boot_guard {
 
@@ -40,10 +40,17 @@ void store(const boot_policy::Record& r) noexcept
 
 bool begin() noexcept
 {
+#if defined(STM32H743xx)
+    PWR->CR1 |= PWR_CR1_DBP;
+    PWR->CR2 |= PWR_CR2_BREN;
+    RCC->AHB4ENR |= RCC_AHB4ENR_BKPRAMEN;
+    (void)RCC->AHB4ENR;
+#else
     RCC->APB1ENR |= RCC_APB1ENR_PWREN;
     PWR->CR      |= PWR_CR_DBP;
     RCC->AHB1ENR |= RCC_AHB1ENR_BKPSRAMEN;
     (void)RCC->AHB1ENR;  // read back so the clock is running before the first access
+#endif
 
     boot_policy::Record r = load();
     g_safe = boot_policy::on_boot(r, &g_skip_uart);

@@ -452,10 +452,21 @@ void report_log_config() noexcept
 void publish_device_info() noexcept
 {
     // Use the shared reply buffer: features + transport + 8 apps exceed a 512 B stack slot.
+    KernelBoardInfo board{};
+    if (g_k && g_k->hw && g_k->hw->board_info) g_k->hw->board_info(&board);
+
     StrBuf sb{g_info_out, sizeof g_info_out};
-    sb.puts("{\"appName\":\"stm32-appcore\",\"chip\":\"STM32F407\","
-            "\"model\":\"STM32F407VET6\",\"vendor\":\"cogitor\","
-            "\"version\":\"0.2.0\",\"protocol\":\"iot/v1\","
+    sb.puts("{\"appName\":");
+    sb.put_json_str(board.app_name ? board.app_name : "stm32-appcore");
+    sb.puts(",\"chip\":");
+    sb.put_json_str(board.chip ? board.chip : "");
+    sb.puts(",\"model\":");
+    sb.put_json_str(board.model ? board.model : "");
+    sb.puts(",\"vendor\":");
+    sb.put_json_str(board.vendor ? board.vendor : "cogitor");
+    sb.puts(",\"version\":");
+    sb.put_json_str(board.version ? board.version : "0.2.0");
+    sb.puts(",\"protocol\":\"iot/v1\","
             "\"features\":[\"applets\",\"rpc\",\"uart\"],\"productId\":");
     sb.put_json_str(g_k->config->iot_product());
     sb.puts(",\"deviceId\":");

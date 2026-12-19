@@ -2,7 +2,9 @@
 
 #include "driver/pin.h"
 #include "driver/uart.h"
-#include "stm32f4xx.h"
+#include "chip.h"
+
+uint32_t SystemCoreClock = 168000000u;
 
 namespace {
 

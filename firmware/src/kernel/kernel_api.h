@@ -51,7 +51,7 @@ typedef struct KernelMetrics {
 
 typedef struct KernelCcmMetrics {
     uint32_t ccm_used_bytes;      ///< Static CCMRAM usage (_eccmram - _sccmram), includes crypto pool.
-    uint32_t ccm_total_bytes;     ///< Total CCMRAM capacity (64 KiB on STM32F407).
+    uint32_t ccm_total_bytes;     ///< CCMRAM capacity: 64 KiB on STM32F407, DTCM 128 KiB on STM32H743.
     uint32_t crypto_pool_bytes;   ///< Static mbedTLS allocator pool size in CCMRAM.
 } KernelCcmMetrics;
 

@@ -20,7 +20,7 @@
 #include <cstdio>
 #include <malloc.h>
 
-#include "stm32f4xx.h"   // __WFI, NVIC_SystemReset
+#include "chip.h"   // __WFI, NVIC_SystemReset
 #include "board/board.h"
 #include "board/device_secrets.h"
 #include "board/flash_config.h"
@@ -62,7 +62,12 @@ extern char _eccmram;
 //------------------------------------------------------------------------------
 // LED and applet services.
 //------------------------------------------------------------------------------
+#if defined(STM32H743xx)
+/* PD12 is QUADSPI IO1 on the H743 board. */
+LedService g_led_heartbeat("heartbeat-led", Pin(Pin::Port::E, 1), false);
+#else
 LedService g_led_heartbeat("heartbeat-led", Pin(Pin::Port::D, 12), false);
+#endif
 LedService g_led_web("web-led", Pin(Pin::Port::A, 1), true);
 HeartbeatService g_heartbeat("heartbeat", g_led_heartbeat, kernel::event_loop(), 500u);
 
@@ -137,10 +142,23 @@ void iwdg_kick() noexcept
     IWDG->KR = 0xAAAAu;
 }
 
+#if defined(STM32H743xx)
+// User SRAM on STM32H743: AXI 512 + SRAM1 128 + SRAM2 128 + SRAM3 32 + SRAM4 64.
+// Heap and the stacks measured below live in AXI only. SRAM1..SRAM4 are unused,
+// so they count as free. DTCM is the CCM metric. ITCM 64 KiB and backup SRAM
+// 4 KiB are outside both fields. ST "1 MB" is TCM 192 + user SRAM 864.
+constexpr uint32_t  kAxiSramBytes    = 512u * 1024u;
+constexpr uint32_t  kUnusedSramBytes = (128u + 128u + 32u + 64u) * 1024u;
+constexpr uint32_t  kTotalSramBytes  = kAxiSramBytes + kUnusedSramBytes;
+constexpr uint32_t  kTotalCcmBytes   = 128u * 1024u;  // DTCM, CPU-only
+constexpr uint32_t  kFlashTotalBytes = 2048u * 1024u;
+#else
+constexpr uint32_t  kUnusedSramBytes = 0u;
 constexpr uint32_t  kTotalSramBytes  = 128u * 1024u;
 constexpr uint32_t  kTotalCcmBytes   = 64u * 1024u;
-constexpr uintptr_t kFlashOrigin     = 0x08000000u;
 constexpr uint32_t  kFlashTotalBytes = 512u * 1024u;
+#endif
+constexpr uintptr_t kFlashOrigin     = 0x08000000u;
 
 const DeviceSecrets::Values kSecrets = DeviceSecrets::get();
 
@@ -182,12 +200,14 @@ uint32_t measure_free_ram_bytes() noexcept
     const uintptr_t msp = static_cast<uintptr_t>(__get_MSP());
     const struct mallinfo mi = mallinfo();
     const uint32_t heap_free = (mi.fordblks > 0) ? static_cast<uint32_t>(mi.fordblks) : 0u;
-    return static_cast<uint32_t>(msp - heap_break_addr()) + heap_free + process_stack_unused_bytes();
+    return static_cast<uint32_t>(msp - heap_break_addr()) + heap_free
+         + process_stack_unused_bytes() + kUnusedSramBytes;
 }
 
 uint32_t measure_min_free_ram_bytes() noexcept
 {
-    return static_cast<uint32_t>(isr_stack_low_addr() - heap_peak_addr()) + process_stack_unused_bytes();
+    return static_cast<uint32_t>(isr_stack_low_addr() - heap_peak_addr())
+         + process_stack_unused_bytes() + kUnusedSramBytes;
 }
 
 void probe_w25q16()
@@ -321,6 +341,18 @@ int main()
         Log::set_level(LogLevel::Info);
     }
 
+#if defined(STM32H743xx)
+    const uint32_t rcc_csr = RCC->RSR;
+    RCC->RSR |= RCC_RSR_RMVF;
+    const char* reset_reason =
+        (rcc_csr & RCC_RSR_IWDG1RSTF) ? "IWDG" :
+        (rcc_csr & RCC_RSR_SFTRSTF) ? "SW" :
+        (rcc_csr & RCC_RSR_PORRSTF) ? "POR" :
+        (rcc_csr & RCC_RSR_PINRSTF) ? "PIN" : "OTHER";
+    const bool watchdog_reset = (rcc_csr & RCC_RSR_IWDG1RSTF) != 0u;
+    LOG_INFO("app", "kernel::rtos microkernel (ABI %u) on STM32H743VIT6 @ 400 MHz (reset=%s)",
+             static_cast<unsigned>(KERNEL_ABI), reset_reason);
+#else
     const uint32_t rcc_csr = RCC->CSR;
     RCC->CSR |= RCC_CSR_RMVF;
     const char* reset_reason =
@@ -328,10 +360,11 @@ int main()
         (rcc_csr & RCC_CSR_SFTRSTF) ? "SW" :
         (rcc_csr & RCC_CSR_PORRSTF) ? "POR" :
         (rcc_csr & RCC_CSR_PADRSTF) ? "PIN" : "OTHER";
-
+    const bool watchdog_reset = (rcc_csr & RCC_CSR_WDGRSTF) != 0u;
     LOG_INFO("app", "kernel::rtos microkernel (ABI %u) on STM32F407VET6 @ 168 MHz (reset=%s)",
              static_cast<unsigned>(KERNEL_ABI), reset_reason);
-    if (rcc_csr & RCC_CSR_WDGRSTF) {
+#endif
+    if (watchdog_reset) {
         LOG_WARN("app", "recovered from hardware watchdog (IWDG) reset");
     }
     kernel::boot_guard::begin();  // before autostart: decides normal vs safe mode

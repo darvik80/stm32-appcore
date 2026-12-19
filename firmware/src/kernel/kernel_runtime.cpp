@@ -10,7 +10,7 @@
 #include "kernel/kernel_crypto.h"
 #include "led.h"
 #include "log.h"
-#include "stm32f4xx.h"
+#include "chip.h"
 #if SDCARD_SUPPORT
 #include "storage/card_fs.h"
 #endif
@@ -282,8 +282,13 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
         out->app_name = "stm32-appcore";
         out->version  = "0.2.0";
         out->vendor   = "cogitor";
+#if defined(STM32H743xx)
+        out->model    = "STM32H743VIT6";
+        out->chip     = "STM32H743";
+#else
         out->model    = "STM32F407VET6";
         out->chip     = "STM32F407";
+#endif
     };
 
     // 7. Config API

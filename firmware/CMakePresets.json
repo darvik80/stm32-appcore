@@ -22,10 +22,34 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "h743-debug",
+      "displayName": "STM32H743 · Debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/h743-debug",
+      "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "APPCORE_MCU": "STM32H743",
+        "ARM_GNU_TOOLCHAIN_PATH": "$env{ARM_GNU_TOOLCHAIN_PATH}",
+        "OPENOCD_PATH": "$env{OPENOCD_PATH}"
+      }
+    },
+    {
+      "name": "h743-release",
+      "inherits": "h743-debug",
+      "displayName": "STM32H743 · Release",
+      "binaryDir": "${sourceDir}/build/h743-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     }
   ],
   "buildPresets": [
     { "name": "stm32-debug", "configurePreset": "stm32-debug" },
-    { "name": "stm32-release", "configurePreset": "stm32-release" }
+    { "name": "stm32-release", "configurePreset": "stm32-release" },
+    { "name": "h743-debug", "configurePreset": "h743-debug" },
+    { "name": "h743-release", "configurePreset": "h743-release" }
   ]
 }

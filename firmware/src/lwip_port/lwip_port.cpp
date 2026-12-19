@@ -2,7 +2,7 @@
 
 #include "kernel/rtos.h"
 #include "log.h"
-#include "stm32f4xx.h"
+#include "chip.h"
 
 extern "C" uint32_t sys_now(void);
 extern "C" unsigned int lwip_port_rand(void);
@@ -14,6 +14,11 @@ uint32_t g_rand_state = 0x9E3779B9u;
 
 void rng_enable() noexcept
 {
+#if defined(STM32H743xx)
+    RCC->CR |= RCC_CR_HSI48ON;
+    while ((RCC->CR & RCC_CR_HSI48RDY) == 0u) {
+    }
+#endif
     RCC->AHB2ENR |= RCC_AHB2ENR_RNGEN;
     if ((RNG->CR & RNG_CR_RNGEN) == 0u) {
         RNG->CR |= RNG_CR_RNGEN;

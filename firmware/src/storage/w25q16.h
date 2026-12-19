@@ -25,10 +25,17 @@ struct JedecId {
     uint8_t capacity;
 };
 
+#if defined(STM32H743xx)
+/** @brief ID returned by a genuine W25Q64: Winbond, SPI NOR, 64 Mbit. */
+constexpr JedecId kExpectedId{0xEF, 0x40, 0x17};
+constexpr uint32_t kCapacityBytes = 8u * 1024u * 1024u;
+constexpr const char* kChipName = "W25Q64";
+#else
 /** @brief ID returned by a genuine W25Q16: Winbond, SPI NOR, 16 Mbit. */
 constexpr JedecId kExpectedId{0xEF, 0x40, 0x15};
-
 constexpr uint32_t kCapacityBytes = 2u * 1024u * 1024u;
+constexpr const char* kChipName = "W25Q16";
+#endif
 constexpr uint32_t kSectorBytes   = 4096u;   ///< Smallest erase unit.
 constexpr uint32_t kPageBytes     = 256u;    ///< Program unit; a program wraps at page ends.
 

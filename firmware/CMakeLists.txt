@@ -24,7 +24,18 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "" FORCE)
 endif()
 
-set(LINKER_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/ld/STM32F407VE.ld)
+if(NOT APPCORE_MCU)
+  set(APPCORE_MCU "STM32F407")
+endif()
+if(APPCORE_MCU STREQUAL "STM32H743")
+  set(APPCORE_H743 ON)
+  set(FW_TARGET appcore_h743)
+  set(LINKER_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/ld/STM32H743VI.ld)
+else()
+  set(APPCORE_H743 OFF)
+  set(FW_TARGET appcore)
+  set(LINKER_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/ld/STM32F407VE.ld)
+endif()
 
 if(NOT CMAKE_OBJCOPY)
   find_program(CMAKE_OBJCOPY arm-none-eabi-objcopy REQUIRED)
@@ -39,15 +50,25 @@ endif()
 function(configure_fw_target name)
   set_target_properties(${name} PROPERTIES SUFFIX ".elf")
 
-  target_include_directories(${name} PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/cmsis
-  )
-
-  # HSE_VALUE: 8 MHz crystal on the STM32F4xx board.
-  target_compile_definitions(${name} PRIVATE
-    STM32F4XX
-    HSE_VALUE=8000000U
-  )
+  if(APPCORE_H743)
+    target_include_directories(${name} PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/cmsis/h7
+      ${CMAKE_CURRENT_SOURCE_DIR}/cmsis
+    )
+    target_compile_definitions(${name} PRIVATE
+      STM32H743xx
+      HSE_VALUE=25000000U
+    )
+  else()
+    target_include_directories(${name} PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/cmsis
+    )
+    # HSE_VALUE: 8 MHz crystal on the STM32F4xx board.
+    target_compile_definitions(${name} PRIVATE
+      STM32F4XX
+      HSE_VALUE=8000000U
+    )
+  endif()
 
   target_compile_options(${name} PRIVATE
     -Wall
@@ -139,6 +160,9 @@ endif()
 # /flash and runs applets; the card volume simply stays unmounted.
 #------------------------------------------------------------------------------
 option(SDCARD_SUPPORT "Build the microSD (SDIO) stack and the /fs volume" OFF)
+if(SDCARD_SUPPORT AND APPCORE_H743)
+  message(FATAL_ERROR "SDCARD_SUPPORT is STM32F407 SDIO only; leave it off for the H743 target")
+endif()
 if(SDCARD_SUPPORT)
   set(SDCARD_SOURCES src/storage/sd_card.cpp src/storage/card_fs.cpp)
 else()
@@ -176,15 +200,29 @@ option(MQTT_SUPPORT "Build the MQTT transport applet (alternative to CoAP)" OFF)
 # mbedTLS crypto, NetMux, ModuleLoader, EventLoop and the lwIP stack via
 # KernelApi (ABI 4).
 #------------------------------------------------------------------------------
-add_executable(appcore
-  src/board/startup.c
-  src/board/board.cpp
+if(APPCORE_H743)
+  if(NETLINK_TRANSPORT STREQUAL "spi")
+    message(FATAL_ERROR "NETLINK_TRANSPORT=spi is not ported to STM32H743 yet; use uart")
+  endif()
+  set(BOARD_SOURCES
+    src/board/startup_h743.c
+    src/board/board_h743.cpp
+    src/driver/uart_h7.cpp
+    src/storage/w25q64_qspi.cpp)
+else()
+  set(BOARD_SOURCES
+    src/board/startup_f407.c
+    src/board/board_f407.cpp
+    src/driver/uart_f407.cpp
+    src/storage/w25q16_f407.cpp)
+endif()
+
+add_executable(${FW_TARGET}
+  ${BOARD_SOURCES}
   src/board/flash_config.cpp
   src/board/device_secrets.cpp
   src/board/retarget.c
   src/main.cpp
-  src/driver/uart.cpp
-  src/storage/w25q16.cpp
   ${SDCARD_SOURCES}
   src/storage/lfs_volume.cpp
   src/storage/flash_fs.cpp
@@ -214,58 +252,58 @@ add_executable(appcore
 )
 
 if(LUA_SUPPORT)
-  target_sources(appcore PRIVATE src/service/lua_pool.cpp src/service/lua_service.cpp)
-  target_compile_definitions(appcore PRIVATE LUA_SUPPORT=1)
+  target_sources(${FW_TARGET} PRIVATE src/service/lua_pool.cpp src/service/lua_service.cpp)
+  target_compile_definitions(${FW_TARGET} PRIVATE LUA_SUPPORT=1)
   include(${REPO_ROOT}/cmake/lua.cmake)
-  appcore_add_lua(appcore)
+  appcore_add_lua(${FW_TARGET})
   # Lua formats floats through snprintf; newlib-nano needs the float variant.
-  target_link_options(appcore PRIVATE -u _printf_float)
-  target_link_libraries(appcore PRIVATE m)
+  target_link_options(${FW_TARGET} PRIVATE -u _printf_float)
+  target_link_libraries(${FW_TARGET} PRIVATE m)
 else()
-  target_compile_definitions(appcore PRIVATE LUA_SUPPORT=0)
+  target_compile_definitions(${FW_TARGET} PRIVATE LUA_SUPPORT=0)
 endif()
 
 if(STORE_SUPPORT)
-  target_sources(appcore PRIVATE ${REPO_ROOT}/applets/store/store_applet.cpp)
+  target_sources(${FW_TARGET} PRIVATE ${REPO_ROOT}/applets/store/store_applet.cpp)
   set_source_files_properties(${REPO_ROOT}/applets/store/store_applet.cpp PROPERTIES
     COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=store_applet_info)
-  target_compile_definitions(appcore PRIVATE STORE_SUPPORT=1)
+  target_compile_definitions(${FW_TARGET} PRIVATE STORE_SUPPORT=1)
 else()
-  target_compile_definitions(appcore PRIVATE STORE_SUPPORT=0)
+  target_compile_definitions(${FW_TARGET} PRIVATE STORE_SUPPORT=0)
 endif()
 
 if(SITE_SUPPORT)
-  target_sources(appcore PRIVATE ${REPO_ROOT}/applets/site/site_applet.cpp)
+  target_sources(${FW_TARGET} PRIVATE ${REPO_ROOT}/applets/site/site_applet.cpp)
   set_source_files_properties(${REPO_ROOT}/applets/site/site_applet.cpp PROPERTIES
     COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=site_applet_info)
-  target_compile_definitions(appcore PRIVATE SITE_SUPPORT=1)
+  target_compile_definitions(${FW_TARGET} PRIVATE SITE_SUPPORT=1)
 else()
-  target_compile_definitions(appcore PRIVATE SITE_SUPPORT=0)
+  target_compile_definitions(${FW_TARGET} PRIVATE SITE_SUPPORT=0)
 endif()
 
 if(RPC_SUPPORT)
-  target_sources(appcore PRIVATE ${REPO_ROOT}/applets/rpc/rpc_applet.cpp)
+  target_sources(${FW_TARGET} PRIVATE ${REPO_ROOT}/applets/rpc/rpc_applet.cpp)
   set_source_files_properties(${REPO_ROOT}/applets/rpc/rpc_applet.cpp PROPERTIES
     COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=rpc_applet_info)
-  target_compile_definitions(appcore PRIVATE RPC_SUPPORT=1)
+  target_compile_definitions(${FW_TARGET} PRIVATE RPC_SUPPORT=1)
 else()
-  target_compile_definitions(appcore PRIVATE RPC_SUPPORT=0)
+  target_compile_definitions(${FW_TARGET} PRIVATE RPC_SUPPORT=0)
 endif()
 
 if(MQTT_SUPPORT)
-  target_sources(appcore PRIVATE
+  target_sources(${FW_TARGET} PRIVATE
     ${REPO_ROOT}/applets/mqtt/mqtt_applet.cpp
     src/mqtt/mqtt_codec.cpp
     src/mqtt/mqtt_frame.cpp)
   set_source_files_properties(${REPO_ROOT}/applets/mqtt/mqtt_applet.cpp PROPERTIES
     COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=mqtt_applet_info)
-  target_compile_definitions(appcore PRIVATE MQTT_SUPPORT=1)
+  target_compile_definitions(${FW_TARGET} PRIVATE MQTT_SUPPORT=1)
 else()
-  target_compile_definitions(appcore PRIVATE MQTT_SUPPORT=0)
+  target_compile_definitions(${FW_TARGET} PRIVATE MQTT_SUPPORT=0)
 endif()
 
-configure_fw_target(appcore)
-target_link_libraries(appcore PRIVATE netbridge::stm32)
+configure_fw_target(${FW_TARGET})
+target_link_libraries(${FW_TARGET} PRIVATE netbridge::stm32)
 
 # Every applet is a firmware-resident component. The descriptor symbol differs
 # from the applet-image symbol (applet_info) so both source layouts can coexist.
@@ -279,9 +317,9 @@ set_source_files_properties(${REPO_ROOT}/applets/coap/coap_applet.cpp PROPERTIES
   COMPILE_DEFINITIONS APPLET_MODULE_SYMBOL=coap_applet_info)
 
 if(SDCARD_SUPPORT)
-  target_compile_definitions(appcore PRIVATE SDCARD_SUPPORT=1)
+  target_compile_definitions(${FW_TARGET} PRIVATE SDCARD_SUPPORT=1)
 else()
-  target_compile_definitions(appcore PRIVATE SDCARD_SUPPORT=0)
+  target_compile_definitions(${FW_TARGET} PRIVATE SDCARD_SUPPORT=0)
 endif()
 
 #------------------------------------------------------------------------------
@@ -338,12 +376,12 @@ if(MQTT_SUPPORT)
     ${MBEDTLS_DIR}/library/x509_crt.c
   )
 endif()
-target_sources(appcore PRIVATE ${MBEDTLS_SOURCES})
-target_include_directories(appcore PRIVATE
+target_sources(${FW_TARGET} PRIVATE ${MBEDTLS_SOURCES})
+target_include_directories(${FW_TARGET} PRIVATE
   ${MBEDTLS_DIR}/include
   ${MBEDTLS_DIR}/library
 )
-target_compile_definitions(appcore PRIVATE MBEDTLS_CONFIG_FILE="tls/mbedtls_config.h")
+target_compile_definitions(${FW_TARGET} PRIVATE MBEDTLS_CONFIG_FILE="tls/mbedtls_config.h")
 
 #------------------------------------------------------------------------------
 # lwIP 2.2.0 (third_party/lwip, BSD-3-Clause) with NO_SYS=1 and the raw API.
@@ -377,8 +415,8 @@ set(LWIP_SOURCES
   ${LWIP_DIR}/src/core/ipv4/ip4_addr.c
   ${LWIP_DIR}/src/netif/ethernet.c
 )
-target_sources(appcore PRIVATE ${LWIP_SOURCES})
-target_include_directories(appcore PRIVATE
+target_sources(${FW_TARGET} PRIVATE ${LWIP_SOURCES})
+target_include_directories(${FW_TARGET} PRIVATE
   ${LWIP_DIR}/src/include
   ${CMAKE_CURRENT_SOURCE_DIR}/src/lwip_port
 )
@@ -391,14 +429,14 @@ set_source_files_properties(${LWIP_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-unu
 # needs no stdio.
 #------------------------------------------------------------------------------
 set(LFS_DIR ${REPO_ROOT}/third_party/littlefs)
-target_sources(appcore PRIVATE ${LFS_DIR}/lfs.c ${LFS_DIR}/lfs_util.c)
-target_include_directories(appcore PRIVATE ${LFS_DIR})
-target_compile_definitions(appcore PRIVATE
+target_sources(${FW_TARGET} PRIVATE ${LFS_DIR}/lfs.c ${LFS_DIR}/lfs_util.c)
+target_include_directories(${FW_TARGET} PRIVATE ${LFS_DIR})
+target_compile_definitions(${FW_TARGET} PRIVATE
   LFS_NO_MALLOC LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
 set_source_files_properties(${LFS_DIR}/lfs.c PROPERTIES COMPILE_OPTIONS -Wno-shadow)
 
 # Project-level RTOS config headers (src/) plus the kernel/port headers.
-target_include_directories(appcore PRIVATE
+target_include_directories(${FW_TARGET} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${REPO_ROOT}/applets                   # applet_util.h for the resident uart component
   ${REPO_ROOT}/third_party/etl/include   # ETL replaces std; src/etl_profile.h is picked up first
@@ -409,7 +447,7 @@ target_include_directories(appcore PRIVATE
 # it in FLASH, but its write flag makes ld mark that LOAD segment RWE and warn.
 # That is benign on Cortex-M (no MMU/NX; flash is not writable at runtime), so
 # silence just this warning for the RTOS image.
-target_link_options(appcore PRIVATE -Wl,--no-warn-rwx-segments)
+target_link_options(${FW_TARGET} PRIVATE -Wl,--no-warn-rwx-segments)
 
 #------------------------------------------------------------------------------
 #------------------------------------------------------------------------------
@@ -443,7 +481,7 @@ foreach(_var IOT_COAP_DTLS IOT_MQTT_TLS IOT_TLS IOT_TOPIC_SHORT IOT_LOG_UPLOAD)
     set(${_var} "$ENV{${_var}}")
   endif()
   if(NOT ${_var} STREQUAL "")
-    target_compile_definitions(appcore PRIVATE ${_var}_VALUE=${${_var}})
+    target_compile_definitions(${FW_TARGET} PRIVATE ${_var}_VALUE=${${_var}})
   endif()
 endforeach()
 
@@ -454,7 +492,7 @@ set(UPLOAD_TOKEN "" CACHE STRING "HTTP PUT /fs upload token (empty disables uplo
 if(UPLOAD_TOKEN STREQUAL "" AND NOT "$ENV{UPLOAD_TOKEN}" STREQUAL "")
   set(UPLOAD_TOKEN "$ENV{UPLOAD_TOKEN}")
 endif()
-target_compile_definitions(appcore PRIVATE "WEB_UPLOAD_TOKEN=\"${UPLOAD_TOKEN}\"")
+target_compile_definitions(${FW_TARGET} PRIVATE "WEB_UPLOAD_TOKEN=\"${UPLOAD_TOKEN}\"")
 
 #------------------------------------------------------------------------------
 # Optional "build + flash" targets via OpenOCD.
@@ -502,10 +540,15 @@ if(OPENOCD_EXECUTABLE)
 
   # ST-Link over SWD + STM32F4x target. Override with -DOPENOCD_BOARD_ARGS=...
   # (semicolon-separated list) for a different probe/board.
-  set(OPENOCD_BOARD_ARGS "-f;interface/stlink.cfg;-f;target/stm32f4x.cfg"
+  if(APPCORE_H743)
+    set(_openocd_board_default "-f;interface/stlink.cfg;-f;target/stm32h7x_dual_bank.cfg")
+  else()
+    set(_openocd_board_default "-f;interface/stlink.cfg;-f;target/stm32f4x.cfg")
+  endif()
+  set(OPENOCD_BOARD_ARGS "${_openocd_board_default}"
       CACHE STRING "OpenOCD interface/target arguments used by flash_* targets")
 
-  foreach(fw_target appcore)
+  foreach(fw_target ${FW_TARGET})
     add_custom_target(flash_${fw_target}
       COMMAND ${OPENOCD_EXECUTABLE} ${OPENOCD_BOARD_ARGS}
               -c "program $<TARGET_FILE:${fw_target}> verify reset exit"
@@ -529,6 +572,11 @@ endif()
 # failing command lines). Only defined when OpenOCD is available.
 #------------------------------------------------------------------------------
 if(OPENOCD_EXECUTABLE)
+  if(APPCORE_H743)
+    set(PROV_BLOCK_ADDRESS "0x081E0000")
+  else()
+    set(PROV_BLOCK_ADDRESS "0x08060000")
+  endif()
   set(_prov_values "${CMAKE_BINARY_DIR}/provision_secrets.env")
   file(WRITE "${_prov_values}"
     "PROV_WIFI_SSID=${WIFI_SSID}\n"
@@ -545,6 +593,7 @@ if(OPENOCD_EXECUTABLE)
             -OpenOcd "${OPENOCD_EXECUTABLE}"
             -BoardArgs "${OPENOCD_BOARD_ARGS}"
             -OutBin "${CMAKE_BINARY_DIR}/secrets.bin"
+            -BlockAddress "${PROV_BLOCK_ADDRESS}"
     USES_TERMINAL
     COMMENT "Writing Wi-Fi/IoT credentials to device Flash (sector 7)"
     VERBATIM

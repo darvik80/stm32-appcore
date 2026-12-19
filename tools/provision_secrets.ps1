@@ -22,12 +22,12 @@ param(
     [string]$OpenOcd   = "",
     [string]$BoardArgs = "-f;interface/stlink.cfg;-f;target/stm32f4x.cfg",
     [string]$OutBin    = "build/secrets.bin",
+    [uint32]$BlockAddress = 0x08060000,
     [switch]$NoFlash
 )
 
 $ErrorActionPreference = 'Stop'
 
-$BlockAddress = 0x08060000
 $BlockSize    = 402
 $CrcOffset    = 398
 $Magic        = 0x31434553   # "SEC1" in memory order

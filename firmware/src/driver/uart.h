@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "stm32f4xx.h"
+#include "chip.h"
 
 /**
  * @brief One USART peripheral behind named operations.

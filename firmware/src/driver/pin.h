@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-#include "stm32f4xx.h"
+#include "chip.h"
 
 /**
  * @brief One GPIO line, addressed by port letter and pin number.
@@ -87,10 +87,14 @@ public:
     {
         GPIO_TypeDef* const g    = gpio(port_);
         const uint16_t      mask = static_cast<uint16_t>(1u << number_);
+#if defined(STM32H743xx)
+        g->BSRR = high ? mask : (static_cast<uint32_t>(mask) << 16);
+#else
         if (high)
             g->BSRRL = mask;
         else
             g->BSRRH = mask;
+#endif
     }
 
 private:

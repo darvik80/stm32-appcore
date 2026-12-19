@@ -1,5 +1,7 @@
 #include "driver/uart.h"
 
+#include "chip.h"
+
 USART_TypeDef* Uart::regs(Instance i) noexcept
 {
     switch (i) {
@@ -17,31 +19,26 @@ void Uart::begin(uint32_t baud, RxMode rx) const noexcept
 {
     USART_TypeDef* const u = regs(instance_);
 
-    u->CR1 = 0;   // disabled; 8 data bits, no parity (M = PCE = 0)
-    u->CR2 = 0;   // one stop bit
-    u->CR3 = 0;   // no flow control
+    u->CR1 = 0;
+    u->CR2 = 0;
+    u->CR3 = 0;
 
     set_baud(baud);
 
-    const uint16_t rx_enable =
-        rx == RxMode::Interrupt ? USART_CR1_RXNEIE :
+    const uint32_t rx_enable =
+        rx == RxMode::Interrupt ? USART_CR1_RXNEIE_RXFNEIE :
         rx == RxMode::Dma       ? USART_CR1_IDLEIE  : 0u;
 
     u->CR3 = rx == RxMode::Dma ? USART_CR3_DMAR : 0u;
-    u->CR1 |= USART_CR1_TE | USART_CR1_RE | rx_enable | USART_CR1_UE;   // keeps OVER8 from set_baud
+    u->CR1 |= USART_CR1_TE | USART_CR1_RE | rx_enable | USART_CR1_UE;
 }
 
 void Uart::set_baud(uint32_t baud) const noexcept
 {
-    // The divider c = fCK / baud counts bit times: OVER16 encodes it as
-    // USARTDIV in 1/16 units (BRR = c), OVER8 in 1/8 units (mantissa at
-    // BRR[15:4], three fraction bits at BRR[2:0]). OVER8 is required below a
-    // 16-clock divider, which doubles the ceiling to fCK/8.
     USART_TypeDef* const u   = regs(instance_);
     const uint32_t       div = (pclk_hz_ + baud / 2) / baud;
     const bool           over8 = div < 16;
 
-    // OVER8 may only change while the peripheral is disabled.
     const uint32_t cr1 = u->CR1;
     u->CR1 = cr1 & ~USART_CR1_UE;
     u->BRR = over8 ? ((div / 8) << 4) | (div % 8) : div;
@@ -53,11 +50,10 @@ void Uart::set_baud(uint32_t baud) const noexcept
 void Uart::write_byte(char c) const noexcept
 {
     USART_TypeDef* const u = regs(instance_);
-    // Bounded wait: a wedged USART must not park the netlink thread forever.
-    for (uint32_t spins = 0; !(u->SR & USART_SR_TXE); ++spins) {
+    for (uint32_t spins = 0; !(u->ISR & USART_ISR_TXE_TXFNF); ++spins) {
         if (spins > 1'000'000u) return;
     }
-    u->DR = static_cast<uint8_t>(c);
+    u->TDR = static_cast<uint8_t>(c);
 }
 
 void Uart::write(const char* data, size_t len) const noexcept
@@ -66,7 +62,7 @@ void Uart::write(const char* data, size_t len) const noexcept
         write_byte(data[i]);
 
     USART_TypeDef* const u = regs(instance_);
-    for (uint32_t spins = 0; !(u->SR & USART_SR_TC); ++spins) {
+    for (uint32_t spins = 0; !(u->ISR & USART_ISR_TC); ++spins) {
         if (spins > 1'000'000u) return;
     }
 }
@@ -74,13 +70,15 @@ void Uart::write(const char* data, size_t len) const noexcept
 bool Uart::read(char& out) const noexcept
 {
     USART_TypeDef* const u  = regs(instance_);
-    const uint32_t       sr = u->SR;
-    if (!(sr & (USART_SR_RXNE | USART_SR_ORE)))
+    const uint32_t       sr = u->ISR;
+    if (!(sr & (USART_ISR_RXNE_RXFNE | USART_ISR_ORE)))
         return false;
 
-    const char byte = static_cast<char>(u->DR);   // clears RXNE and ORE
-    if (!(sr & USART_SR_RXNE))
-        return false;                              // overrun only: byte lost in HW
+    const char byte = static_cast<char>(u->RDR);
+    if (sr & USART_ISR_ORE)
+        u->ICR = USART_ICR_ORECF;
+    if (!(sr & USART_ISR_RXNE_RXFNE))
+        return false;
     out = byte;
     return true;
 }

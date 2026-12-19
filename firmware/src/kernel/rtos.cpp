@@ -1,6 +1,8 @@
 #include "kernel/rtos.h"
 
-#include "stm32f4xx.h"
+#include "chip.h"
+
+extern "C" uint32_t SystemCoreClock;
 
 extern "C" {
 void rtos_start_first(uint32_t* stack_top, void (*trampoline)(void*, void*),
@@ -185,8 +187,8 @@ void stop_thread(uint8_t prio) noexcept
     NVIC_SetPriority(PendSV_IRQn, 15u);
     NVIC_SetPriority(SysTick_IRQn, 14u);
 
-    // 1 ms SysTick (SystemCoreClock = 168 MHz on STM32F407).
-    SysTick->LOAD = (168000000u / 1000u) - 1u;
+    // 1 ms SysTick. board_init() sets SystemCoreClock before rtos::start().
+    SysTick->LOAD = (SystemCoreClock / 1000u) - 1u;
     SysTick->VAL  = 0u;
     SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk |
                     SysTick_CTRL_TICKINT_Msk |

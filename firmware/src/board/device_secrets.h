@@ -27,7 +27,11 @@
  */
 namespace DeviceSecrets {
 
+#if defined(STM32H743xx)
+constexpr uint32_t kAddress   = 0x081E0000u;   ///< Last 128 KiB flash sector
+#else
 constexpr uint32_t kAddress   = 0x08060000u;   ///< Flash Sector 7 start
+#endif
 constexpr uint32_t kAreaBytes = 4096u;         ///< bytes reserved for the block
 constexpr uint32_t kMagic     = 0x31434553u;   ///< "SEC1" in memory order
 constexpr uint8_t  kVersion   = 1u;

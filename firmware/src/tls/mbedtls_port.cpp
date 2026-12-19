@@ -12,7 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "stm32f4xx.h"
+#include "chip.h"
 
 #include "mbedtls/entropy.h"
 #include "mbedtls/error.h"
@@ -32,6 +32,11 @@ bool               g_rng_ready  = false;
 
 void rng_enable() noexcept
 {
+#if defined(STM32H743xx)
+    RCC->CR |= RCC_CR_HSI48ON;
+    while ((RCC->CR & RCC_CR_HSI48RDY) == 0u) {
+    }
+#endif
     RCC->AHB2ENR |= RCC_AHB2ENR_RNGEN;
     RNG->CR |= RNG_CR_RNGEN;
     g_rng_ready = true;

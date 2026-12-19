@@ -3,7 +3,7 @@
 #include <cstdio>
 
 #include "driver/pin.h"
-#include "stm32f4xx.h"
+#include "chip.h"
 
 namespace sdcard {
 namespace {

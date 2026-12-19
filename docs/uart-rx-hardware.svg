@@ -169,7 +169,7 @@
     <text x="994" y="782" font-size="13" font-weight="700" fill="#155e75">Таблица векторов</text>
     <text x="994" y="802" font-size="12" fill="#475569">0x08000000 + 0x40</text>
     <text x="994" y="822" font-size="12" fill="#475569">+ 4×39 = 0x080000DC</text>
-    <text x="994" y="842" font-size="12" fill="#475569">адрес из startup.c</text>
+    <text x="994" y="842" font-size="12" fill="#475569">адрес из startup_f407.c</text>
     <text x="994" y="864" font-size="10.5" fill="#94a3b8">данные кода</text>
 
     <rect x="1204" y="752" width="206" height="120" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
@@ -207,7 +207,7 @@
     <text x="322" y="1056" font-size="12" fill="#475569">SR, затем DR:</text>
     <text x="322" y="1076" font-size="12" fill="#475569">RXNE и ORE сняты</text>
     <text x="322" y="1096" font-size="12" fill="#475569">кольцо 1024 Б</text>
-    <text x="322" y="1116" font-size="10.5" fill="#94a3b8">uart.cpp, utils/rx_ring.h</text>
+    <text x="322" y="1116" font-size="10.5" fill="#94a3b8">uart_f407.cpp, utils/rx_ring.h</text>
 
     <rect x="532" y="1004" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
     <text x="546" y="1034" font-size="12.5" font-weight="700" fill="#5b21b6">signal_isr()</text>
@@ -271,7 +271,7 @@
       <text x="562" y="1322">• CR1 = TE | RE | RXNEIE | UE</text>
       <text x="562" y="1346">• BRR = PCLK / baud; OVER8 выше PCLK/16</text>
       <text x="562" y="1370">• NVIC_SetPriority(39, 14) + EnableIRQ</text>
-      <text x="562" y="1394">• таблица векторов — startup.c</text>
+      <text x="562" y="1394">• таблица векторов — startup_f407.c</text>
       <text x="562" y="1418">• тело ISR и флаги событий — main.cpp</text>
       <text x="562" y="1442">• PendSV и сохранение R4–R11 — scmRTOS</text>
     </g>
