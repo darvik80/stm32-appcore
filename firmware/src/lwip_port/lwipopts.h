@@ -58,9 +58,9 @@
 #define DNS_MAX_SERVERS             2
 
 #define TCP_MSS                     1460
-#define TCP_WND                     (2 * TCP_MSS)
-#define TCP_SND_BUF                 (2 * TCP_MSS)
-#define TCP_SND_QUEUELEN            8
+#define TCP_WND                     (8 * TCP_MSS)
+#define TCP_SND_BUF                 (8 * TCP_MSS)
+#define TCP_SND_QUEUELEN            40
 #define TCP_OVERSIZE                TCP_MSS
 #define TCP_LISTEN_BACKLOG          1
 #define TCP_DEFAULT_LISTEN_BACKLOG  2
@@ -69,7 +69,7 @@
 #define TCP_KEEPCNT_DEFAULT         4U
 #define MEMP_NUM_TCP_PCB            12
 #define MEMP_NUM_TCP_PCB_LISTEN     2
-#define MEMP_NUM_TCP_SEG            16
+#define MEMP_NUM_TCP_SEG            48
 
 #define MEMP_NUM_UDP_PCB            6
 #define MEMP_NUM_ARP_QUEUE          8
@@ -77,10 +77,10 @@
 #define MEMP_NUM_NETCONN            0
 
 #define MEM_ALIGNMENT               4
-#define MEM_SIZE                    (12 * 1024)
+#define MEM_SIZE                    (32 * 1024)
 #define MEMP_MEM_MALLOC             0
 #define MEMP_OVERFLOW_CHECK         0
-#define PBUF_POOL_SIZE              8
+#define PBUF_POOL_SIZE              24
 #define PBUF_POOL_BUFSIZE           1540
 #define PBUF_LINK_HLEN              14
 #define PBUF_LINK_ENCAPSULATION_HLEN 0

@@ -27,6 +27,9 @@
 
 #include "applet_config.h"
 #include "driver/pin.h"
+#if defined(STM32H743xx)
+#include "driver/usb_cdc_h743.h"
+#endif
 #include "iot/iot_config.h"
 #include "kernel/boot_guard.h"
 #include "kernel/boot_policy.h"
@@ -110,8 +113,8 @@ LuaService g_lua_service(kernel::api());
 //------------------------------------------------------------------------------
 // Thread stacks (8-byte aligned).
 //------------------------------------------------------------------------------
-alignas(8) uint32_t g_net_stack[4096 / sizeof(uint32_t)];
-alignas(8) uint32_t g_app_stack[8192 / sizeof(uint32_t)];  // Lua runs on this stack
+alignas(8) uint32_t g_net_stack[8192 / sizeof(uint32_t)];
+alignas(8) uint32_t g_app_stack[16384 / sizeof(uint32_t)];  // Lua and LittleFS reads share this stack
 
 //------------------------------------------------------------------------------
 // Synchronization & shared drivers.
@@ -321,7 +324,7 @@ void probe_flash_fs()
         return;
     }
     if (result == LfsVolume::Result::ForeignData) {
-        LOG_WARN("flash", "W25Q16 holds other data, not formatted; POST /flash/format?confirm=ERASE erases it");
+        LOG_WARN("flash", "W25Q16 holds other data, not formatted; POST /format/flash erases it");
     } else {
         LOG_WARN("flash", "W25Q16 volume failed to mount");
     }
@@ -368,7 +371,22 @@ int main()
         LOG_WARN("app", "recovered from hardware watchdog (IWDG) reset");
     }
     kernel::boot_guard::begin();  // before autostart: decides normal vs safe mode
+#if defined(STM32H743xx)
+    {
+        volatile uint32_t* crumb = reinterpret_cast<volatile uint32_t*>(BKPSRAM_BASE + 64u);
+        if (crumb[0] == 0x53444352u && (crumb[1] != 0u || crumb[3] != 0u)) {
+            LOG_WARN("sd", "last stuck sd stage %lu lba %lu app stage %lu off %lu",
+                     static_cast<unsigned long>(crumb[1]),
+                     static_cast<unsigned long>(crumb[2]),
+                     static_cast<unsigned long>(crumb[3]),
+                     static_cast<unsigned long>(crumb[4]));
+        }
+    }
+#endif
     LOG_INFO("app", "prio0=net-driver, prio1=app-loop (2 threads, all applets built-in)");
+#if defined(STM32H743xx)
+    LOG_INFO("usb", "USB-C CDC log on PA11/PA12, configured=%u", usb_cdc_configured() ? 1u : 0u);
+#endif
 #if NETLINK_TRANSPORT_SPI
     LOG_INFO("app", "netlink SPI2 slave: 8 KiB RX ring, DMA TX stream");
 #else

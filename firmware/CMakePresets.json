@@ -32,6 +32,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "APPCORE_MCU": "STM32H743",
+        "SDCARD_SUPPORT": "ON",
         "ARM_GNU_TOOLCHAIN_PATH": "$env{ARM_GNU_TOOLCHAIN_PATH}",
         "OPENOCD_PATH": "$env{OPENOCD_PATH}"
       }

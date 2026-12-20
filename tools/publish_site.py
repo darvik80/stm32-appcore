@@ -5,7 +5,9 @@
 
 The site is:
   * index.html.gz  gzip of firmware/src/web/assets/html/index.html, made here;
-  * every file in site/ (cat.jpg, cat-broken.jpg, favicon.ico), as it is.
+  * pictures and icons in site/ (cat.jpg, cat-broken.jpg, favicon.ico), as they are.
+An .mp4 in site/ is not written to the on-board flash. Upload it to the card:
+  python tools/upload.py <ip> site/fireplace.mp4 site/fireplace.mp4 --area card
 
 The firmware maps a URL onto this folder: "/" is index.html, "/cat.jpg" is
 site/cat.jpg, and a missing file is looked up again with ".gz" (sent gzip).
@@ -33,7 +35,7 @@ def site_files():
     html = INDEX_SOURCE.read_bytes()
     yield "site/index.html.gz", gzip.compress(html, compresslevel=9, mtime=0)
     for path in sorted(SITE_DIR.iterdir()):
-        if path.is_file():
+        if path.is_file() and path.suffix.lower() != ".mp4":
             yield f"site/{path.name}", path.read_bytes()
 
 

@@ -2,6 +2,8 @@
 
 #include <cstring>
 
+#include "chip.h"
+
 namespace {
 
 constexpr char kPartSuffix[] = ".part";
@@ -65,6 +67,7 @@ LfsVolume::Result LfsVolume::mount_or_format(bool (*looks_foreign)(const uint8_t
         return Result::Failed;
     if (lfs_mount(&lfs_, &cfg_) == LFS_ERR_OK) {
         mounted_ = true;
+        (void)refresh_usage();
         return Result::Mounted;
     }
 
@@ -80,6 +83,7 @@ LfsVolume::Result LfsVolume::mount_or_format(bool (*looks_foreign)(const uint8_t
     if (lfs_mount(&lfs_, &cfg_) != LFS_ERR_OK)
         return Result::Failed;
     mounted_ = true;
+    (void)refresh_usage();
     return Result::Formatted;
 }
 
@@ -98,6 +102,20 @@ bool LfsVolume::format()
     if (lfs_mount(&lfs_, &cfg_) != LFS_ERR_OK)
         return false;
     mounted_ = true;
+    (void)refresh_usage();
+    return true;
+}
+
+bool LfsVolume::refresh_usage()
+{
+    usage_valid_ = false;
+    if (!mounted_)
+        return false;
+    const lfs_ssize_t used = lfs_fs_size(&lfs_);
+    if (used < 0)
+        return false;
+    used_blocks_ = static_cast<uint32_t>(used);
+    usage_valid_ = true;
     return true;
 }
 
@@ -105,10 +123,9 @@ bool LfsVolume::usage(uint32_t& used_blocks, uint32_t& total_blocks)
 {
     if (!mounted_)
         return false;
-    const lfs_ssize_t used = lfs_fs_size(&lfs_);
-    if (used < 0)
+    if (!usage_valid_ && !refresh_usage())
         return false;
-    used_blocks  = static_cast<uint32_t>(used);
+    used_blocks  = used_blocks_;
     total_blocks = cfg_.block_count;
     return true;
 }
@@ -123,10 +140,13 @@ bool LfsVolume::write_file(const char* path, const void* data, uint32_t len)
     lfs_file_config fcfg{};
     fcfg.buffer = file_cache_;
     if (lfs_file_opencfg(&lfs_, &file, path,
-                         LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC, &fcfg) != LFS_ERR_OK)
+                         LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC, &fcfg) != LFS_ERR_OK) {
+        invalidate_usage();
         return false;
+    }
     const lfs_ssize_t written = lfs_file_write(&lfs_, &file, data, len);
     const int close_err = lfs_file_close(&lfs_, &file);
+    invalidate_usage();
     return written == static_cast<lfs_ssize_t>(len) && close_err == LFS_ERR_OK;
 }
 
@@ -164,6 +184,7 @@ bool LfsVolume::open_read(const char* path, uint32_t& size)
     }
     size          = static_cast<uint32_t>(s);
     reader_open_  = true;
+    reader_pos_   = 0;
     return true;
 }
 
@@ -171,10 +192,18 @@ int LfsVolume::read_at(uint32_t off, void* buf, uint32_t cap)
 {
     if (!reader_open_)
         return -1;
-    if (lfs_file_seek(&lfs_, &reader_, static_cast<lfs_soff_t>(off), LFS_SEEK_SET) < 0)
-        return -1;
+    // HTTP streams forward. Seeking from the start on every chunk rewalks the
+    // CTZ list and turns a 30 MiB read into a pile of repeated card reads.
+    if (off != reader_pos_) {
+        if (lfs_file_seek(&lfs_, &reader_, static_cast<lfs_soff_t>(off), LFS_SEEK_SET) < 0)
+            return -1;
+        reader_pos_ = off;
+    }
     const lfs_ssize_t n = lfs_file_read(&lfs_, &reader_, buf, cap);
-    return n < 0 ? -1 : static_cast<int>(n);
+    if (n < 0)
+        return -1;
+    reader_pos_ += static_cast<uint32_t>(n);
+    return static_cast<int>(n);
 }
 
 void LfsVolume::close_read()
@@ -229,8 +258,10 @@ bool LfsVolume::write_end()
     // lfs_rename replaces an existing target in one step.
     if (lfs_rename(&lfs_, stream_tmp_, stream_dst_) != LFS_ERR_OK) {
         lfs_remove(&lfs_, stream_tmp_);
+        invalidate_usage();
         return false;
     }
+    invalidate_usage();
     return true;
 }
 
@@ -241,13 +272,16 @@ void LfsVolume::write_abort()
     stream_open_ = false;
     lfs_file_close(&lfs_, &stream_);
     lfs_remove(&lfs_, stream_tmp_);
+    invalidate_usage();
 }
 
 bool LfsVolume::remove(const char* path)
 {
     if (!mounted_ || !path || path[0] == '\0')
         return false;
-    return lfs_remove(&lfs_, path) == LFS_ERR_OK;
+    const bool ok = lfs_remove(&lfs_, path) == LFS_ERR_OK;
+    if (ok) invalidate_usage();
+    return ok;
 }
 
 bool LfsVolume::stat(const char* path, uint32_t& size, bool& is_dir)
@@ -293,6 +327,9 @@ int LfsVolume::bd_read(const lfs_config* c, lfs_block_t block, lfs_off_t off, vo
 {
     LfsVolume& v = *static_cast<LfsVolume*>(c->context);
     const uint32_t addr = block * v.layout_.block_size + off;
+    // A long HTTP stream reads on the app thread, which is not in its loop to
+    // kick the watchdog. Card and flash reads both pass through here.
+    IWDG->KR = 0xAAAAu;
     return v.medium_.read(addr, static_cast<uint8_t*>(buffer), size) ? LFS_ERR_OK : LFS_ERR_IO;
 }
 

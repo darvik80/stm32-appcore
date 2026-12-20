@@ -20,7 +20,10 @@
 
 namespace {
 
-constexpr uint32_t kMaxUploadBytes = 512u * 1024u;
+// Card uploads stream into LittleFS, so the limit is the file size, not RAM.
+// The fireplace original is about 30 MiB. On-board flash is only 8 MiB and
+// still rejects a write that does not fit.
+constexpr uint32_t kMaxUploadBytes = 32u * 1024u * 1024u;
 constexpr size_t   kNameCap        = 64u;
 
 const KernelApi* g_k    = nullptr;

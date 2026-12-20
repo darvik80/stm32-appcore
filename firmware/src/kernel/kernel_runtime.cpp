@@ -345,7 +345,16 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     g_fs_api.read_at = [](KernelVolume v, uint32_t off, uint8_t* dst, uint32_t cap) -> int {
         kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
-        return vol ? vol->read_at(off, dst, cap) : -1;
+#if defined(STM32H743xx)
+        volatile uint32_t* crumb = reinterpret_cast<volatile uint32_t*>(0x38800040u);
+        crumb[3] = 11u;
+        crumb[4] = off;
+#endif
+        const int n = vol ? vol->read_at(off, dst, cap) : -1;
+#if defined(STM32H743xx)
+        crumb[3] = 12u;
+#endif
+        return n;
     };
     g_fs_api.close_read = [](KernelVolume v) {
         kernel::rtos::MutexGuard lk(g_fs_mutex);
@@ -372,8 +381,12 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     };
     g_fs_api.format = [](KernelVolume v) -> int {
         kernel::rtos::MutexGuard lk(g_fs_mutex);
-        LfsVolume* vol = vol_of(v);
-        return (vol && vol->format()) ? 1 : 0;
+        // Format must run on a foreign or unmounted chip. vol_of() hides those.
+        if (v == KERNEL_VOL_FLASH) return flashfs::format() ? 1 : 0;
+#if SDCARD_SUPPORT
+        if (v == KERNEL_VOL_CARD) return cardfs::format() ? 1 : 0;
+#endif
+        return 0;
     };
 
     // 9. Crypto API

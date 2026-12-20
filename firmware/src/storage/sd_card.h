@@ -4,11 +4,12 @@
 #include <cstdint>
 
 /**
- * @brief microSD card on the board's SDIO slot (U5, MiniSD), 4-bit bus.
+ * @brief microSD card on the board socket, 4-bit bus.
  *
  * Wiring, from the board schematic: D0 PC8, D1 PC9, D2 PC10, D3 PC11,
- * CLK PC12, CMD PD2, all AF12. The slot has no card-detect line: presence is
- * found by the card's response to the first commands.
+ * CLK PC12, CMD PD2, all AF12. STM32F407 drives them with SDIO, STM32H743
+ * with SDMMC1. The slot has no card-detect line: presence is found by the
+ * card's response to the first commands.
  *
  * Polling only: no DMA, no interrupts. Sectors are 512 bytes.
  */
@@ -49,6 +50,15 @@ bool init(CardInfo& info);
  * @return false on a command or data error; last_error() names the step.
  */
 bool read_sector(uint32_t lba, uint8_t* buf);
+
+/**
+ * @brief Read @p count consecutive 512-byte sectors with one CMD18 transfer.
+ * @param[in]  lba    First logical block.
+ * @param[in]  count  Sector count, at least 1. A single sector uses CMD17.
+ * @param[out] buf    count * 512 bytes; any alignment.
+ * @return false on a command or data error; last_error() names the step.
+ */
+bool read_sectors(uint32_t lba, uint32_t count, uint8_t* buf);
 
 /**
  * @brief Write one 512-byte sector and wait until the card is ready again.

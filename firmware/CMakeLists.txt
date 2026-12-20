@@ -160,9 +160,6 @@ endif()
 # /flash and runs applets; the card volume simply stays unmounted.
 #------------------------------------------------------------------------------
 option(SDCARD_SUPPORT "Build the microSD (SDIO) stack and the /fs volume" OFF)
-if(SDCARD_SUPPORT AND APPCORE_H743)
-  message(FATAL_ERROR "SDCARD_SUPPORT is STM32F407 SDIO only; leave it off for the H743 target")
-endif()
 if(SDCARD_SUPPORT)
   set(SDCARD_SOURCES src/storage/sd_card.cpp src/storage/card_fs.cpp)
 else()
@@ -201,13 +198,11 @@ option(MQTT_SUPPORT "Build the MQTT transport applet (alternative to CoAP)" OFF)
 # KernelApi (ABI 4).
 #------------------------------------------------------------------------------
 if(APPCORE_H743)
-  if(NETLINK_TRANSPORT STREQUAL "spi")
-    message(FATAL_ERROR "NETLINK_TRANSPORT=spi is not ported to STM32H743 yet; use uart")
-  endif()
   set(BOARD_SOURCES
     src/board/startup_h743.c
     src/board/board_h743.cpp
     src/driver/uart_h7.cpp
+    src/driver/usb_cdc_h743.cpp
     src/storage/w25q64_qspi.cpp)
 else()
   set(BOARD_SOURCES
@@ -235,6 +230,7 @@ add_executable(${FW_TARGET}
   src/kernel/net_mux.cpp
   src/kernel/kernel_crypto.cpp
   src/kernel/kernel_runtime.cpp
+  src/kernel/swd_log.cpp
   src/kernel/service_manager.cpp
   src/kernel/uart_loader.cpp
   src/web/web_router.cpp

@@ -3,6 +3,8 @@
 #include "chip.h"
 #include "driver/pin.h"
 #include "driver/uart.h"
+#include "driver/usb_cdc_h743.h"
+#include "kernel/swd_log.h"
 
 uint32_t SystemCoreClock = 64000000u;
 
@@ -126,25 +128,21 @@ extern "C" void board_init(void)
     init_clocks();
     init_leds();
     init_uart();
+    (void)usb_cdc_init();
 }
 
 extern "C" void uart_write(const char *data, size_t len)
 {
-    kUart1.write(data, len);
+    usb_cdc_write(data, len);
+    swd_log_write(data, len);
 }
 
 extern "C" size_t uart_read(uint8_t *dst, size_t cap)
 {
-    size_t n = 0;
-    while (n < cap && g_console_rx_head != g_console_rx_tail) {
-        dst[n++] = g_console_rx_buf[g_console_rx_tail & (kConsoleRxCap - 1u)];
-        ++g_console_rx_tail;
-    }
-    return n;
+    return usb_cdc_read(dst, cap);
 }
 
 extern "C" void uart_set_rx_wake(void (*cb)(void *ctx), void *ctx)
 {
-    g_console_rx_ctx  = ctx;
-    g_console_rx_wake = cb;
+    usb_cdc_set_rx_wake(cb, ctx);
 }

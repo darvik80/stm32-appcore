@@ -55,7 +55,7 @@ bool command(uint8_t instr, const uint8_t* addr, uint8_t* rx, uint32_t rx_len,
     uint32_t ccr = static_cast<uint32_t>(instr)
                  | QUADSPI_CCR_IMODE_0;
     if (addr) {
-        ccr |= QUADSPI_CCR_ADMODE_0 | QUADSPI_CCR_ADSIZE_0 | QUADSPI_CCR_ADSIZE_1;
+        ccr |= QUADSPI_CCR_ADMODE_0 | QUADSPI_CCR_ADSIZE_1;   // 3-byte address
     }
     if (data_len) {
         ccr |= QUADSPI_CCR_DMODE_0;

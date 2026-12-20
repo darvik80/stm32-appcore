@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "board/board.h"
+#include "chip.h"
 #include "storage/lfs_volume.h"
 #include "storage/sd_card.h"
 
@@ -15,18 +16,20 @@ constexpr uint32_t kSectorsPerBlk = kBlockSize / kSectorSize;
 constexpr uint8_t  kSignatureHi   = 0x55u;                    // MBR / FAT boot sector signature
 constexpr uint8_t  kSignatureLo   = 0xAAu;
 
+uint8_t g_sector[kSectorSize];
+
 /// The whole card as a LittleFS medium: sector reads and writes, erase by 0xFF over sectors.
 class SdMedium final : public BlockMedium {
 public:
     bool read(uint32_t addr, uint8_t* out, uint32_t len) override
     {
-        uint8_t sector[kSectorSize];
         while (len > 0) {
             const uint32_t off = addr % kSectorSize;
             const uint32_t n   = (kSectorSize - off < len) ? (kSectorSize - off) : len;
-            if (!sdcard::read_sector(addr / kSectorSize, sector))
+            if (!sdcard::read_sector(addr / kSectorSize, g_sector))
                 return false;
-            std::memcpy(out, sector + off, n);
+            IWDG->KR = 0xAAAAu;
+            std::memcpy(out, g_sector + off, n);
             out  += n;
             addr += n;
             len  -= n;
@@ -36,15 +39,14 @@ public:
 
     bool program(uint32_t addr, const uint8_t* in, uint32_t len) override
     {
-        uint8_t sector[kSectorSize];
         while (len > 0) {
             const uint32_t off = addr % kSectorSize;
             const uint32_t n   = (kSectorSize - off < len) ? (kSectorSize - off) : len;
             const uint32_t lba = addr / kSectorSize;
-            if (n != kSectorSize && !sdcard::read_sector(lba, sector))
+            if (n != kSectorSize && !sdcard::read_sector(lba, g_sector))
                 return false;
-            std::memcpy(sector + off, in, n);
-            if (!sdcard::write_sector(lba, sector))
+            std::memcpy(g_sector + off, in, n);
+            if (!sdcard::write_sector(lba, g_sector))
                 return false;
             in   += n;
             addr += n;
@@ -55,12 +57,11 @@ public:
 
     bool erase(uint32_t addr, uint32_t len) override
     {
-        uint8_t erased[kSectorSize];
-        std::memset(erased, 0xFF, sizeof erased);
+        std::memset(g_sector, 0xFF, sizeof g_sector);
         const uint32_t first = addr / kSectorSize;
         const uint32_t count = len / kSectorSize;
         for (uint32_t s = 0; s < count; ++s) {
-            if (!sdcard::write_sector(first + s, erased))
+            if (!sdcard::write_sector(first + s, g_sector))
                 return false;
         }
         return true;

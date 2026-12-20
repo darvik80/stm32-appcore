@@ -32,6 +32,7 @@ typedef struct HttpRequest {
     const char* upload_token;     ///< X-Upload-Token header ("" when absent). Secret: do not log.
     const char* forwarded_host;   ///< X-Forwarded-Host header ("" when absent).
     const char* real_ip;          ///< X-Real-IP header ("" when absent).
+    const char* range;            ///< Range header value ("" when absent), e.g. "bytes=0-".
 } HttpRequest;
 
 /** @brief Pull-based body source for streamed responses (e.g. files on flash). */
@@ -39,6 +40,8 @@ typedef struct HttpStreamSource {
     void* ctx;
     /** @brief Read up to @p cap bytes at offset @p off. >0 bytes, 0 EOF, <0 error. */
     int (*read)(void* ctx, uint32_t off, uint8_t* dst, uint32_t cap);
+    /** @brief Called once when the stream finishes, fails, or the client disconnects. May be null. */
+    void (*done)(void* ctx);
 } HttpStreamSource;
 
 /** @brief Return codes from HttpHandler::on_headers(). */
@@ -80,6 +83,16 @@ typedef struct HttpApi {
     int           (*respond_stream)(HttpConnId conn, const char* status, const char* ctype,
                                     const char* content_encoding, uint32_t len,
                                     const HttpStreamSource* src);
+
+    /** @brief Like respond(), plus raw header lines in @p extra (each line ends with CRLF). */
+    int           (*respond_hdr)(HttpConnId conn, const char* status, const char* ctype,
+                                 const char* content_encoding, const char* extra,
+                                 const char* body, uint32_t len);
+
+    /** @brief Like respond_stream(), plus raw header lines. Returns after the transfer is queued. */
+    int           (*respond_stream_hdr)(HttpConnId conn, const char* status, const char* ctype,
+                                        const char* content_encoding, const char* extra,
+                                        uint32_t len, const HttpStreamSource* src);
 } HttpApi;
 
 #ifdef __cplusplus

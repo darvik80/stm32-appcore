@@ -5,6 +5,56 @@
 #include "driver/pin.h"
 #include "chip.h"
 
+namespace {
+void kick_watchdog() noexcept
+{
+    IWDG->KR = 0xAAAAu;
+}
+
+// Survives IWDG reset. Boot prints the last SD stage if a read never finished.
+constexpr uint32_t kCrumbMagic = 0x53444352u;
+volatile uint32_t* crumb() noexcept
+{
+    return reinterpret_cast<volatile uint32_t*>(BKPSRAM_BASE + 64u);
+}
+
+void crumb_set(uint32_t stage, uint32_t lba) noexcept
+{
+    volatile uint32_t* c = crumb();
+    c[1] = stage;
+    c[2] = lba;
+    c[0] = kCrumbMagic;
+}
+}
+
+#if defined(STM32H743xx)
+// H743 talks to the same socket through SDMMC1. Register names below stay the
+// F4 SDIO names so the command and data paths are shared.
+#define SDIO SDMMC1
+#define SDIO_POWER_PWRCTRL SDMMC_POWER_PWRCTRL
+#define SDIO_CLKCR_CLKDIV SDMMC_CLKCR_CLKDIV
+#define SDIO_CLKCR_WIDBUS SDMMC_CLKCR_WIDBUS
+#define SDIO_CLKCR_WIDBUS_0 SDMMC_CLKCR_WIDBUS_0
+#define SDIO_CMD_CPSMEN SDMMC_CMD_CPSMEN
+#define SDIO_CMD_WAITRESP_0 SDMMC_CMD_WAITRESP_0
+#define SDIO_CMD_WAITRESP_1 SDMMC_CMD_WAITRESP_1
+#define SDIO_STA_CCRCFAIL SDMMC_STA_CCRCFAIL
+#define SDIO_STA_DCRCFAIL SDMMC_STA_DCRCFAIL
+#define SDIO_STA_CTIMEOUT SDMMC_STA_CTIMEOUT
+#define SDIO_STA_DTIMEOUT SDMMC_STA_DTIMEOUT
+#define SDIO_STA_TXUNDERR SDMMC_STA_TXUNDERR
+#define SDIO_STA_RXOVERR SDMMC_STA_RXOVERR
+#define SDIO_STA_CMDREND SDMMC_STA_CMDREND
+#define SDIO_STA_CMDSENT SDMMC_STA_CMDSENT
+#define SDIO_STA_DATAEND SDMMC_STA_DATAEND
+#define SDIO_STA_DBCKEND SDMMC_STA_DBCKEND
+#define SDIO_STA_TXFIFOHE SDMMC_STA_TXFIFOHE
+#define SDIO_DCTRL_DTEN SDMMC_DCTRL_DTEN
+#define SDIO_DCTRL_DTDIR SDMMC_DCTRL_DTDIR
+#define SDIO_DCTRL_DBLOCKSIZE_0 SDMMC_DCTRL_DBLOCKSIZE_0
+#define SDIO_DCTRL_DBLOCKSIZE_3 SDMMC_DCTRL_DBLOCKSIZE_3
+#endif
+
 namespace sdcard {
 namespace {
 
@@ -16,9 +66,17 @@ constexpr Pin     kPinClk{Pin::Port::C, 12};
 constexpr Pin     kPinCmd{Pin::Port::D, 2};
 constexpr uint8_t kAfSdio = 12;
 
+#if defined(STM32H743xx)
+// SDMMC_CK = PLL1Q 200 MHz / (2 * CLKDIV). Identification stays at 400 kHz.
+constexpr uint32_t kClkDivIdent = 250;
+constexpr uint32_t kStaticFlags = 0x1FFFFFFFu;
+#else
 // SDIO_CK = 48 MHz / (CLKDIV + 2). The SDIO kernel clock is PLL48CK, which the
 // board sets with PLLQ = 7 (336 / 7 = 48 MHz).
 constexpr uint8_t kClkDivIdent = 118;   // 400 kHz, identification phase
+// Clears every static flag in STA (same mask as the ST HAL's SDIO_FLAG_STATIC).
+constexpr uint32_t kStaticFlags = 0x00C007FFu;
+#endif
 
 constexpr uint8_t kCmd0  = 0;
 constexpr uint8_t kCmd2  = 2;
@@ -29,15 +87,15 @@ constexpr uint8_t kCmd8  = 8;
 constexpr uint8_t kCmd9  = 9;
 constexpr uint8_t kCmd13 = 13;
 constexpr uint8_t kCmd16 = 16;
+constexpr uint8_t kCmd12 = 12;
 constexpr uint8_t kCmd17 = 17;
+constexpr uint8_t kCmd18 = 18;
+constexpr uint8_t kCmd23 = 23;
 constexpr uint8_t kCmd24 = 24;
 constexpr uint8_t kCmd55 = 55;
 constexpr uint8_t kAcmd41 = 41;
 
 enum class Resp : uint8_t { None, Short, ShortNoCrc, Long };
-
-// Clears every static flag in STA (same mask as the ST HAL's SDIO_FLAG_STATIC).
-constexpr uint32_t kStaticFlags = 0x00C007FFu;
 
 constexpr uint32_t kSpinLimit = 400000u;
 constexpr uint32_t kLoopsPerMs = 60000u;     // over-estimate: never shorter than 1 ms
@@ -67,12 +125,33 @@ bool fail(const char* step)
  * error, because the card sends no valid CRC for OCR. Response words are read
  * from RESP1..RESP4 by the caller.
  */
-bool send_cmd(uint8_t index, uint32_t arg, Resp resp)
+bool rx_ready(uint32_t sta)
 {
+#if defined(STM32H743xx)
+    return (sta & SDMMC_STA_RXFIFOE) == 0u;
+#else
+    return (sta & SDIO_STA_RXDAVL) != 0u;
+#endif
+}
+
+bool send_cmd(uint8_t index, uint32_t arg, Resp resp, bool data = false)
+{
+#if defined(STM32H743xx)
+    for (uint32_t i = 0; i < kSpinLimit; ++i) {
+        if ((SDIO->STA & SDMMC_STA_CPSMACT) == 0u) break;
+    }
+#endif
     SDIO->ICR = kStaticFlags;
     SDIO->ARG = arg;
 
     uint32_t cmd = (index & 0x3Fu) | SDIO_CMD_CPSMEN;
+#if defined(STM32H743xx)
+    // CMDTRANS is sticky in CMD. A later command must clear it, or the CPSM
+    // treats that command as another data transfer and never raises CMDREND.
+    if (data) cmd |= SDMMC_CMD_CMDTRANS;
+#else
+    (void)data;
+#endif
     if (resp == Resp::Short || resp == Resp::ShortNoCrc)
         cmd |= SDIO_CMD_WAITRESP_0;
     else if (resp == Resp::Long)
@@ -92,17 +171,27 @@ bool send_cmd(uint8_t index, uint32_t arg, Resp resp)
 
         if (sta & SDIO_STA_CTIMEOUT) {
             SDIO->ICR = SDIO_STA_CTIMEOUT;
+            std::snprintf(g_detail, sizeof g_detail, "CMD%u timeout STA=0x%08lX",
+                          static_cast<unsigned>(index), static_cast<unsigned long>(sta));
+            g_err = g_detail;
             return false;
         }
         if (sta & SDIO_STA_CCRCFAIL) {
             SDIO->ICR = SDIO_STA_CCRCFAIL;
-            return resp == Resp::ShortNoCrc;
+            if (resp == Resp::ShortNoCrc) return true;
+            std::snprintf(g_detail, sizeof g_detail, "CMD%u CRC STA=0x%08lX",
+                          static_cast<unsigned>(index), static_cast<unsigned long>(sta));
+            g_err = g_detail;
+            return false;
         }
         if (sta & SDIO_STA_CMDREND) {
             SDIO->ICR = SDIO_STA_CMDREND;
             return true;
         }
     }
+    std::snprintf(g_detail, sizeof g_detail, "CMD%u no flag STA=0x%08lX",
+                  static_cast<unsigned>(index), static_cast<unsigned long>(SDIO->STA));
+    g_err = g_detail;
     return false;
 }
 
@@ -160,66 +249,105 @@ const char* data_error_name(uint32_t sta)
     return "no error flag";
 }
 
-/** @brief Read one 512-byte block at @p addr (already in card addressing). */
-bool read_block(uint32_t addr, uint8_t* buf)
+void stop_data_path()
 {
+    SDIO->DCTRL = 0;
+#if defined(STM32H743xx)
+    SDIO->CMD &= ~SDMMC_CMD_CMDTRANS;
+#endif
+    SDIO->ICR = kStaticFlags;
+}
+
+/** @brief Read @p count 512-byte blocks from card address @p addr. */
+bool read_blocks(uint32_t addr, uint32_t count, uint8_t* buf)
+{
+    if (count == 0 || !buf)
+        return fail("read of zero blocks");
+    crumb_set(2, addr);
     SDIO->ICR = kStaticFlags;
     SDIO->DTIMER = 0x00FFFFFFu;
-    SDIO->DLEN = 512u;
-    // 512-byte blocks (DBLOCKSIZE = 9), card to controller, data path on.
+    SDIO->DLEN = count * 512u;
+    // 512-byte blocks (DBLOCKSIZE = 9), card to controller.
+    // H7 starts the data path from CMDTRANS, so DTEN stays clear. Setting DTEN
+    // before the command leaves DPSM active and the response never completes.
+#if defined(STM32H743xx)
+    SDIO->IDMACTRL = 0;
+    SDIO->DCTRL = 0;
+    SDIO->DCTRL = SDIO_DCTRL_DBLOCKSIZE_0 | SDIO_DCTRL_DBLOCKSIZE_3 | SDIO_DCTRL_DTDIR;
+#else
     SDIO->DCTRL = SDIO_DCTRL_DBLOCKSIZE_0 | SDIO_DCTRL_DBLOCKSIZE_3
                 | SDIO_DCTRL_DTDIR | SDIO_DCTRL_DTEN;
+#endif
 
-    if (!send_cmd(kCmd17, addr, Resp::Short)) {
-        SDIO->DCTRL = 0;
-        return fail("CMD17 (read block): no response or CRC error");
+    const uint8_t cmd = (count == 1u) ? kCmd17 : kCmd18;
+    if (!send_cmd(cmd, addr, Resp::Short, true)) {
+        stop_data_path();
+        if (count > 1u)
+            (void)send_cmd(kCmd12, 0, Resp::Short);
+        return false;
     }
     // R1 status: any error bit set (31..19) means the card refused the read.
     const uint32_t r1 = SDIO->RESP1;
     if (r1 & 0xFFF80000u) {
-        SDIO->DCTRL = 0;
-        std::snprintf(g_detail, sizeof g_detail, "CMD17 card status 0x%08lX",
-                      static_cast<unsigned long>(r1));
+        stop_data_path();
+        if (count > 1u)
+            (void)send_cmd(kCmd12, 0, Resp::Short);
+        std::snprintf(g_detail, sizeof g_detail, "CMD%u card status 0x%08lX",
+                      static_cast<unsigned>(cmd), static_cast<unsigned long>(r1));
         return fail(g_detail);
     }
 
-    constexpr uint32_t kWords = 512u / 4u;
+    const uint32_t words = count * (512u / 4u);
     uint32_t got = 0;
     uint32_t err_sta = 0;
-    for (uint32_t i = 0; i < kSpinLimit && got < kWords; ++i) {
+    crumb_set(3, addr);
+    for (uint32_t i = 0; i < kSpinLimit && got < words; ++i) {
+        if ((i & 0x3FFu) == 0u) kick_watchdog();
         const uint32_t sta = SDIO->STA;
-        if (sta & SDIO_STA_RXDAVL) {
+        if (rx_ready(sta)) {
             const uint32_t word = SDIO->FIFO;   // little-endian: first byte in bits 7..0
             buf[got * 4 + 0] = static_cast<uint8_t>(word);
             buf[got * 4 + 1] = static_cast<uint8_t>(word >> 8);
             buf[got * 4 + 2] = static_cast<uint8_t>(word >> 16);
             buf[got * 4 + 3] = static_cast<uint8_t>(word >> 24);
             ++got;
-            continue;
-        }
-        if (sta & (SDIO_STA_DTIMEOUT | SDIO_STA_DCRCFAIL | SDIO_STA_RXOVERR)) {
+        } else if (sta & (SDIO_STA_DTIMEOUT | SDIO_STA_DCRCFAIL | SDIO_STA_RXOVERR)) {
             err_sta = sta;
             break;
         }
+        // DBCKEND stays set until it is cleared. Leaving it set stalls the next block.
+        if (sta & SDIO_STA_DBCKEND)
+            SDIO->ICR = SDIO_STA_DBCKEND;
     }
 
-    // Let the controller finish (DBCKEND or DATAEND), then release the data path.
+    // All requested words are already in buf. A missing DATAEND must not spin
+    // out kSpinLimit: that wait alone halved the card download.
     uint32_t tail = 0;
-    for (uint32_t i = 0; i < kSpinLimit; ++i) {
+    const uint32_t done = SDIO_STA_DBCKEND | SDIO_STA_DATAEND;
+    const uint32_t wait = (got == words) ? 2000u : kSpinLimit;
+    for (uint32_t i = 0; i < wait; ++i) {
+        if ((i & 0x3FFu) == 0u) kick_watchdog();
         tail = SDIO->STA;
-        if (tail & (SDIO_STA_DBCKEND | SDIO_STA_DATAEND | SDIO_STA_DTIMEOUT | SDIO_STA_DCRCFAIL))
+        if (tail & (done | SDIO_STA_DTIMEOUT | SDIO_STA_DCRCFAIL))
             break;
     }
     if (!err_sta)
         err_sta = tail;
-    SDIO->DCTRL = 0;
-    SDIO->ICR = kStaticFlags;
 
-    if (got == kWords && !(err_sta & (SDIO_STA_DTIMEOUT | SDIO_STA_DCRCFAIL | SDIO_STA_RXOVERR)))
+    // Open-ended CMD18 leaves the card in the data state. Stop it before the
+    // data path is torn down, otherwise the next command times out.
+    bool stopped = true;
+    if (count > 1u)
+        stopped = send_cmd(kCmd12, 0, Resp::Short);
+    stop_data_path();
+
+    if (got == words && stopped
+        && !(err_sta & (SDIO_STA_DTIMEOUT | SDIO_STA_DCRCFAIL | SDIO_STA_RXOVERR)))
         return true;
 
-    std::snprintf(g_detail, sizeof g_detail, "data phase: %s, %lu of 128 words, STA=0x%08lX",
+    std::snprintf(g_detail, sizeof g_detail, "data phase: %s, %lu of %lu words, STA=0x%08lX",
                   data_error_name(err_sta), static_cast<unsigned long>(got),
+                  static_cast<unsigned long>(words),
                   static_cast<unsigned long>(err_sta));
     return fail(g_detail);
 }
@@ -248,20 +376,41 @@ bool write_block(uint32_t addr, const uint8_t* buf)
 {
     SDIO->ICR = kStaticFlags;
 
+#if defined(STM32H743xx)
+    // SDMMC starts the data path from CMDTRANS. DTEN stays clear, same as the read path.
+    SDIO->ICR = kStaticFlags;
+    SDIO->IDMACTRL = 0;
+    SDIO->DTIMER = 0x00FFFFFFu;
+    SDIO->DLEN = 512u;
+    SDIO->DCTRL = 0;
+    SDIO->DCTRL = SDIO_DCTRL_DBLOCKSIZE_0 | SDIO_DCTRL_DBLOCKSIZE_3;
+    if (!send_cmd(kCmd24, addr, Resp::Short, true)) {
+        SDIO->DCTRL = 0;
+        SDIO->CMD &= ~SDMMC_CMD_CMDTRANS;
+        return fail("CMD24 (write block): no response or CRC error");
+    }
+#else
     // CMD24 goes first: the data path starts only after the card accepted the block.
     if (!send_cmd(kCmd24, addr, Resp::Short))
         return fail("CMD24 (write block): no response or CRC error");
+#endif
     const uint32_t r1 = SDIO->RESP1;
     if (r1 & 0xFFF80000u) {
+        SDIO->DCTRL = 0;
+#if defined(STM32H743xx)
+        SDIO->CMD &= ~SDMMC_CMD_CMDTRANS;
+#endif
         std::snprintf(g_detail, sizeof g_detail, "CMD24 card status 0x%08lX",
                       static_cast<unsigned long>(r1));
         return fail(g_detail);
     }
 
+#if !defined(STM32H743xx)
     SDIO->DTIMER = 0x00FFFFFFu;
     SDIO->DLEN = 512u;
     // 512-byte blocks (DBLOCKSIZE = 9), controller to card, data path on.
     SDIO->DCTRL = SDIO_DCTRL_DBLOCKSIZE_0 | SDIO_DCTRL_DBLOCKSIZE_3 | SDIO_DCTRL_DTEN;
+#endif
 
     constexpr uint32_t kWords = 512u / 4u;
     uint32_t put = 0;
@@ -295,6 +444,9 @@ bool write_block(uint32_t addr, const uint8_t* buf)
     if (!err_sta)
         err_sta = tail;
     SDIO->DCTRL = 0;
+#if defined(STM32H743xx)
+    SDIO->CMD &= ~SDMMC_CMD_CMDTRANS;
+#endif
     SDIO->ICR = kStaticFlags;
 
     const uint32_t kErrors = SDIO_STA_DTIMEOUT | SDIO_STA_DCRCFAIL | SDIO_STA_TXUNDERR;
@@ -345,10 +497,15 @@ bool set_bus_width(bool four_bit)
 
 bool set_bus_clock_mhz(uint8_t mhz)
 {
-    // SDIO_CK = 48 MHz / (CLKDIV + 2). Only exact divisors of 48 are offered.
     if (mhz != 12 && mhz != 8 && mhz != 6 && mhz != 4)
         return false;
+#if defined(STM32H743xx)
+    // SDMMC_CK = 200 MHz / (2 * CLKDIV). 12 MHz is not exact; CLKDIV 8 gives 12.5 MHz.
+    const uint32_t div = (mhz == 12) ? 8u : (200u / (2u * mhz));
+#else
+    // SDIO_CK = 48 MHz / (CLKDIV + 2). Only exact divisors of 48 are offered.
     const uint32_t div = 48u / mhz - 2u;
+#endif
     SDIO->CLKCR = (SDIO->CLKCR & ~static_cast<uint32_t>(SDIO_CLKCR_CLKDIV)) | div;
     return true;
 }
@@ -360,8 +517,15 @@ bool init(CardInfo& info)
     g_type = CardType::Unknown;
     g_rca = 0;
 
+#if defined(STM32H743xx)
+    RCC->AHB4ENR |= RCC_AHB4ENR_GPIOCEN | RCC_AHB4ENR_GPIODEN;
+    RCC->AHB3ENR |= RCC_AHB3ENR_SDMMC1EN;
+    (void)RCC->AHB3ENR;
+    RCC->D1CCIPR &= ~RCC_D1CCIPR_SDMMCSEL;   // kernel clock = PLL1Q, 200 MHz
+#else
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOCEN | RCC_AHB1ENR_GPIODEN;
     RCC->APB2ENR |= RCC_APB2ENR_SDIOEN;
+#endif
 
     kPinD0.configure_af(kAfSdio, Pin::Speed::VeryHigh, Pin::Pull::Up);
     kPinD1.configure_af(kAfSdio, Pin::Speed::VeryHigh, Pin::Pull::Up);
@@ -372,7 +536,11 @@ bool init(CardInfo& info)
 
     // Power on, identification clock, 1-bit bus.
     SDIO->POWER = SDIO_POWER_PWRCTRL;
+#if defined(STM32H743xx)
+    SDIO->CLKCR = kClkDivIdent | SDMMC_CLKCR_HWFC_EN;
+#else
     SDIO->CLKCR = SDIO_CLKCR_CLKEN | kClkDivIdent;
+#endif
     spin_ms(2);
 
     if (!send_cmd(kCmd0, 0, Resp::None))
@@ -438,13 +606,27 @@ bool init(CardInfo& info)
 
 bool read_sector(uint32_t lba, uint8_t* buf)
 {
+    return read_sectors(lba, 1u, buf);
+}
+
+bool read_sectors(uint32_t lba, uint32_t count, uint8_t* buf)
+{
     if (g_type == CardType::Unknown)
         return fail("read before init");
+    if (count == 0 || !buf)
+        return fail("read of zero blocks");
     const uint32_t addr = (g_type == CardType::SdHc) ? lba : lba * 512u;
-    if (!read_block(addr, buf))
-        return false;
-    g_err = "";
-    return true;
+    crumb_set(1, lba);
+    for (uint32_t attempt = 0; attempt < 3u; ++attempt) {
+        if (read_blocks(addr, count, buf)) {
+            g_err = "";
+            crumb_set(0, lba);
+            return true;
+        }
+        kick_watchdog();
+    }
+    crumb_set(4, lba);
+    return false;
 }
 
 bool write_sector(uint32_t lba, const uint8_t* buf)

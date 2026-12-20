@@ -39,6 +39,7 @@ inline const char* content_type_for(const char* name) noexcept
         {"gif",  "image/gif"},
         {"svg",  "image/svg+xml"},
         {"ico",  "image/x-icon"},
+        {"mp4",  "video/mp4"},
     };
 
     size_t n = std::strlen(name);

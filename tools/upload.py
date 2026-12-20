@@ -57,8 +57,9 @@ def upload(host: str, port: int, token: str, area: str, remote: str, data: bytes
 
 def format_volume(host: str, port: int, token: str, area: str, timeout: float) -> tuple[int, str]:
     """Erase and format a volume. Returns (HTTP status, reply text)."""
-    return send(host, port, token, "POST", AREA_PREFIX[area] + "format?confirm=ERASE",
-                None, timeout)
+    # Firmware routes are POST /format/flash and POST /format/fs.
+    target = "/format/flash" if area == "flash" else "/format/fs"
+    return send(host, port, token, "POST", target, None, timeout)
 
 
 def main() -> int:

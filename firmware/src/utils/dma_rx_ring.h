@@ -26,7 +26,7 @@
  */
 class DmaRxRing {
 public:
-    static constexpr uint16_t kCapacity = 8192;  ///< Ring size; must be a power of two.
+    static constexpr uint16_t kCapacity = 16384; ///< Ring size; must be a power of two.
 
     /** @brief Use @p storage (kCapacity bytes, DMA-reachable) as the ring. */
     explicit DmaRxRing(volatile uint8_t* storage) noexcept : buf_(storage) {}

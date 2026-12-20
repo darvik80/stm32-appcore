@@ -3,6 +3,7 @@
 #include "driver/pin.h"
 #include "driver/uart.h"
 #include "chip.h"
+#include "kernel/swd_log.h"
 
 uint32_t SystemCoreClock = 168000000u;
 
@@ -132,6 +133,7 @@ extern "C" void board_init(void)
 extern "C" void uart_write(const char *data, size_t len)
 {
     kUart2.write(data, len);
+    swd_log_write(data, len);
 }
 
 extern "C" size_t uart_read(uint8_t *dst, size_t cap)

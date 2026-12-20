@@ -149,9 +149,18 @@ private:
     char            stream_tmp_[kMaxPath + 5]{};   ///< Path plus ".part" and NUL.
 
     bool            reader_open_ = false;
+    uint32_t        reader_pos_  = 0;
     lfs_file_t      reader_{};
     lfs_file_config reader_cfg_{};
     uint8_t         reader_cache_[kIoMax]{};
+
+    // lfs_fs_size() walks every allocated block. On the card that walk reads
+    // the multi-megabyte video and stalls the HTTP stream for seconds.
+    bool     usage_valid_  = false;
+    uint32_t used_blocks_  = 0;
+
+    void invalidate_usage() noexcept { usage_valid_ = false; }
+    bool refresh_usage();
 };
 
 #endif // LFS_VOLUME_H
