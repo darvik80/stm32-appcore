@@ -1,6 +1,15 @@
-# stm32-appcore — микроядро, статические компоненты и Lua (ABI 4) на STM32F407VET6
+# stm32-appcore — микроядро, статические компоненты и Lua (ABI 4) на STM32F407 и STM32H743
 
-Прошивка для платы **DevEBox STM32F4XX M** (STM32F407VET6, Cortex-M4F, 168 МГц, 512 КБ Flash, 128 КБ SRAM + 64 КБ CCMRAM) с вытесняющим планировщиком **`kernel::rtos`**.
+Одно ядро собирается для двух плат:
+
+| Пресет | Плата | МК | Образ |
+| --- | --- | --- | --- |
+| `stm32-debug`, `stm32-release` | **DevEBox STM32F4XX M** | STM32F407VET6, Cortex-M4F, 168 МГц, 512 КБ Flash, 128 КБ SRAM + 64 КБ CCMRAM | `appcore.elf` |
+| `h743-debug`, `h743-release` | **DevEBox STM32H7XX_M** | STM32H743VIT6, Cortex-M7, SYSCLK 400 МГц, 2 МиБ Flash, 512 КиБ AXI SRAM + 128 КиБ DTCM | `appcore_h743.elf` |
+
+Планировщик — вытесняющий **`kernel::rtos`**.
+
+История изменений: [CHANGELOG.md](CHANGELOG.md).
 
 Ядро содержит только железо, планировщик, файловые системы, криптографию, сеть, таблицу встроенных компонентов, сервис Lua и небольшой набор статических сервисов; все восемь апплетов — консоль `uart`, веб-стек `http`, `store`, `site`, RPC-консоль `rpc`, транспорты `coap`/`mqtt` и IoT-клиент `iot` — собираются в прошивку и публикуются через таблицу загрузчика как встроенные компоненты. `coap`, `mqtt`, `iot` и `rpc` регистрируются в слотах остановленными и стартуют по `load()` (автозапуск, консоль, `iot`), поэтому их жизненный цикл, `!APPS`, `!START`/`!STOP` и события `KERNEL_EVT_APP_CHG` остаются прежними. Динамические `.app`-образы больше не загружаются: весь код живёт в FLASH. Вместо этого консоль умеет запускать сценарии Lua 5.4.7 с доступом к ядру (`!LUA run <path>`).
 
@@ -35,7 +44,7 @@ docs/ site/ third_party/
 
 Два уровня с версионированной границей **`KernelApi` (ABI 4)**:
 
-1. **Микроядро (`firmware/src/`)** владеет железом, планировщиком, LittleFS, mbedTLS, сетевым мультиплексором, загрузчиком модулей, счётчиком загрузок (`boot_guard`) и каналом консоли (байты USART2 и SWD-мост).
+1. **Микроядро (`firmware/src/`)** владеет железом, планировщиком, LittleFS, mbedTLS, сетевым мультиплексором, загрузчиком модулей, счётчиком загрузок (`boot_guard`) и каналом консоли. На STM32F407 консоль идёт через USART2 и SWD-мост. На STM32H743 вывод и ввод консоли идут через USB CDC на разъёме USB-C (PA11/PA12), а копия вывода пишется в кольцо SWD-лога `g_swd_log_bridge`.
 2. **Апплеты (`applets/`)** — переносимые модули без libc (`-nostdlib`, ETL вместо STL), статически слинкованные в прошивку; они переиспользуют общий код из `firmware/src`. С ядром апплеты говорят через `KernelApi`, между собой — через экспортируемые интерфейсы (`get_function`).
 
 ---
@@ -44,19 +53,19 @@ docs/ site/ third_party/
 
 | Приоритет | Поток | Стек | Роль |
 | --- | --- | ---: | --- |
-| `0` | `net-driver` | 4096 Б | Единственный владелец USART3 (DMA RX) и стека lwIP 2.2 (`NO_SYS=1`, raw API): netlink-мост до ESP32-C3, netif `wl0`, заглушка Ethernet `eth0` |
-| `1` | `app-loop` | 8192 Б | Кооперативный `EventLoop`, `NetMux`, `ModuleLoader`, все апплеты, `LuaService`, heartbeat PD12 (500 мс), аппаратный `IWDG` (≈8 с) |
+| `0` | `net-driver` | 8192 Б | Единственный владелец канала netlink (USART3 или SPI2 slave, DMA) и стека lwIP 2.2 (`NO_SYS=1`, raw API): netlink-мост до ESP32-C3, netif `wl0`, заглушка Ethernet `eth0` |
+| `1` | `app-loop` | 16384 Б | Кооперативный `EventLoop`, `NetMux`, `ModuleLoader`, все апплеты, `LuaService`, heartbeat (500 мс; PD12 на F407, PE1 на H743), аппаратный `IWDG` (≈8 с) |
 
 ### Подсистемы
 
 * **`rtos`** — `rtos.{h,cpp}` + `rtos_port_cm4f.S`: `PendSV` с ленивым сохранением FPU, приоритетный битмап до 8 потоков, `Event`, `Mutex`, `sleep_ms`, `stack_unused_bytes`, `cpu_permille`.
 * **`EventLoop`** — одноразовые и периодические таймеры, `post()`-колбэки, шина событий (`KERNEL_EVT_NET_UP`, `KERNEL_EVT_NET_DOWN`, `KERNEL_EVT_APP_CHG`).
 * **`ServiceManager` + сервисы (`service/`)** — статический менеджер жизненного цикла встроенных сервисов: без кучи, таблица на 12 слотов, зависимость — маска только на более ранние слоты (граф ацикличен по построению). `bring_up()` вызывает `init()` и `start()` по порядку регистрации, при отказе останавливает уже поднятые в обратном порядке; `shut_down()` снимает всё в обратном порядке. Первые жильцы — `led_service` (LED), `heartbeat_service` (мигание PD12 через таймер `EventLoop`) и `applet_component`: адаптер, который вызывает точку входа встроенного модуля и регистрирует его имя в таблице загрузчика. `lua_service` держит ленивый `lua_State` и пул памяти сценариев. Постоянные жильцы сервисного менеджера — консоль `uart`, HTTP-сервер `http`, приём файлов `store` и статика `site`: они всегда запущены и для остальных апплетов выглядят как обычные работающие апплеты. `rpc`, `iot` и транспорты `coap`/`mqtt` тоже встроены, но публикуются через `publish_on_demand()` (слот `STOPPED`) и поднимаются только по `load()` — из `autostart.txt`, консоли или самим `iot`. Поэтому порядок автозапуска и переключение транспортов не изменились.
-* **`NetMux` + `LwipNetDriver`** — до 8 TCP/UDP-сокетов через lwIP 2.2 на самом STM32. Кадры 802.3 ходят по netlink-протоколу (COBS + CRC-32C, кредиты в байтах) через USART3 к ESP32-C3; тот прозрачно мостит их в Wi-Fi STA. `eth0` — заглушка под будущий PHY: линк всегда опущен, трафик идёт через `wl0`. После handshake скорость линии поднимается лестницей точных делителей (1,5 → 2,625 → 4,2 → 4,67 Мбод): ступень принимается только после нового handshake и зонда целостности (серия PING/PONG с крупной нагрузкой), а CRC-ошибки или потеря линка в 15-секундном окне стабилизации снимают её до следующей вниз; подъём повторяется после каждой перезагрузки C3.
+* **`NetMux` + `LwipNetDriver`** — до 8 TCP/UDP-сокетов через lwIP 2.2 на самом STM32. Кадры 802.3 ходят по netlink-протоколу (COBS + CRC-32C, кредиты в байтах) через USART3 или SPI2 к ESP32-C3; тот прозрачно мостит их в Wi-Fi STA. Каждая сторона выдаёт соседу кредит 11680 байт, как окно TCP 8 × 1460. Если обе стороны объявили `Ack`, кадр Data несёт номер последовательности и при отсутствии подтверждения передаётся снова. Кольца приёма DMA и очередь передачи SPI имеют размер 16384 байта. Окна TCP: `TCP_MSS` 1460, `TCP_WND` и `TCP_SND_BUF` по 8 × MSS. `eth0` — заглушка под будущий PHY: линк всегда опущен, трафик идёт через `wl0`. После handshake скорость линии поднимается лестницей точных делителей (1,5 → 2,625 → 4,2 → 4,67 Мбод): ступень принимается только после нового handshake и зонда целостности (серия PING/PONG с крупной нагрузкой), а CRC-ошибки или потеря линка в 15-секундном окне стабилизации снимают её до следующей вниз; подъём повторяется после каждой перезагрузки C3.
 * **`KernelCrypto`** — mbedTLS 3.6.8 (пул 20 КБ в CCMRAM), аппаратный RNG, SHA-256, HMAC, AES-128-CCM/GCM, `tls_wrap()` для **DTLS 1.2 PSK** и **TLS 1.2 PSK**, `tls_wrap_ex()` для **MQTTS** (ECDHE-ECDSA + проверка сертификата сервера по встроенному CA платформы).
 * **`ModuleLoader`** — таблица жизненного цикла встроенных компонентов: имена, состояния, объявленные зависимости, подсчёт ссылок, `get_function()` и список автозапуска `apps/autostart.txt`. Образы не читаются, не релоцируются и не размещаются в памяти. Выгрузка при ненулевом счётчике ссылок отклоняется. После смены состояния апплета шина событий получает `KERNEL_EVT_APP_CHG` с его именем. Слот может быть **встроенным** (`register_builtin`): компонент из прошивки виден через `load`, `state`, `info` и `get_function`, его `load` — успешная пустышка, `unload` отклоняется с `built-in component`, а `unload_all` его не трогает. Второй вид — **встроенный по требованию** (`register_builtin_on_demand`): слот публикуется остановленным, `load` вызывает activate-хук (точку входа модуля), `unload` — deactivate, отказ старта даёт `FAILED` с текстом `init failed` и разрешает повтор, а подсчёт ссылок, события и `unload_all` работают как у обычного апплета.
 * **`boot_guard`** — счётчик неудачных загрузок и безопасный режим (см. ниже).
-* **Консоль** — USART2 и SWD-мост отдают байты через `KernelConsoleApi`. Разбор протокола `UartLoader` и компонент `uart` встроены в прошивку; имя `uart` уже занято встроенным компонентом, и никакой образ с флеша не загружается.
+* **Консоль** — на F407 байты идут через USART2 и SWD-мост, на H743 через USB CDC на USB-C и кольцо SWD-лога. Оба варианта отдают байты через `KernelConsoleApi`. Разбор протокола `UartLoader` и компонент `uart` встроены в прошивку; имя `uart` уже занято встроенным компонентом, и никакой образ с флеша не загружается. SWD-лог H743 читается скриптом `tools/log_view.py`; кольцо `g_swd_log_bridge` вмещает 8192 байта и отбрасывает новые байты, когда заполнено. Чтение по SWD останавливает ядро.
 * **`LuaService`** — встроенный Lua 5.4.7 (`LUA_32BITS=1`) без `io`, `os`, `package` и `debug`. Состояние создаётся лениво при первом `!LUA run`, память берётся из статического пула 24 КБ (`LuaPool`, без malloc), скрипты читаются из LittleFS потоком, лимит выполнения — 2000 мс через `lua_sethook`. Глобальная таблица `kernel` даёт `sys`/`log`/`fs`/`hw`/`gpio`/`net`/`config`/`applets`; из `config` видны только несекретные ключи.
 
 ### Контракт `KernelApi` (ABI 4, `firmware/src/kernel/kernel_api.h`)
@@ -72,7 +81,7 @@ docs/ site/ third_party/
 | `net` | `is_up`, `ip`, `listen`, `connect`, `send`, `close`, `close_listener` |
 | `crypto` | `random`, `sha256`, `hmac_sha256`, `aes_ccm_*`, `tls_wrap/send/close` |
 | `applet` | `load`, `unload`, `state`, `get_function`, `count`, `info` |
-| `console` | `write`, `read` (USART2, затем SWD-мост), `set_mute` (глушит логи на консоли), `boot_command` (`!BOOT`) |
+| `console` | `write`, `read` (F407: USART2 и SWD-мост; H743: USB CDC), `set_mute` (глушит логи на консоли), `boot_command` (`!BOOT`) |
 
 Новые таблицы и поля добавляются только в конец структур, поэтому код, собранный с прежним заголовком, сохраняет раскладку. Поле `console` появилось в ABI 4: модуль, которому оно нужно, должен собираться с этим заголовком.
 
@@ -80,19 +89,19 @@ docs/ site/ third_party/
 
 ## Консоль оператора: встроенный компонент `uart`
 
-Протокол строк (`!PING`, `!LS`, `!PUT`, …) по-прежнему отделён от ядра, но собирается вместе с прошивкой: `AppletComponent` вызывает точку входа модуля при старте сервисов и регистрирует имя `uart` в таблице загрузчика, поэтому для остальных апплетов он выглядит как обычный запущенный апплет. Он опрашивает буферы приёма каждые 10 мс и передаёт байты в `UartLoader`. Оба канала (USART2 и SWD-мост) обслуживает один и тот же разбор.
+Протокол строк (`!PING`, `!LS`, `!PUT`, …) по-прежнему отделён от ядра, но собирается вместе с прошивкой: `AppletComponent` вызывает точку входа модуля при старте сервисов и регистрирует имя `uart` в таблице загрузчика, поэтому для остальных апплетов он выглядит как обычный запущенный апплет. Он опрашивает буферы приёма каждые 10 мс и передаёт байты в `UartLoader`. На F407 каналы консоли — USART2 и SWD-мост, на H743 — USB CDC. Их обслуживает один и тот же разбор.
 
 ```mermaid
 sequenceDiagram
     participant PC as tools/uart_upload.py
-    participant Bridge as USART2 / SWD-мост
+    participant Bridge as Консоль: USART2, SWD-мост или USB CDC
     participant Kernel as KernelConsoleApi
     participant Uart as uart (10 мс)
     participant Loader as UartLoader
 
     PC->>Bridge: !PING\n
     Uart->>Kernel: read(buf, 64)
-    Kernel-->>Uart: байты (USART2, затем SWD)
+    Kernel-->>Uart: байты консоли
     Uart->>Loader: feed(buf)
     Loader->>Kernel: write("!OK PONG\n")
     Kernel-->>PC: ответ
@@ -116,7 +125,7 @@ sequenceDiagram
 Ограничения:
 * `!STOP uart` отклоняется: консоль — встроенный компонент, таблица апплетов отказывает в выгрузке (`built-in component`). Для перезапуска — `!REBOOT`.
 * При остановке компонента во время передачи файла `deinit` обрабатывает `!ABORT`, чтобы не оставить открытый недописанный файл.
-* **USART2 RX на текущей плате не отвечает** (проверить разводку PA3, см. ниже). Рабочий канал — SWD-мост.
+* **USART2 RX на плате F407 не отвечает** (проверить разводку PA3, см. ниже). На F407 рабочий канал — SWD-мост. На H743 консоль работает через USB CDC на разъёме USB-C.
 
 ## Сценарии Lua
 
@@ -227,9 +236,9 @@ sequenceDiagram
 | Апплет | Тип | Экспорт | Зависимости | Назначение |
 | --- | --- | --- | --- | --- |
 | `uart` | встроен (сервис) | — | — | Консоль оператора: всегда запущена, для апплетов выглядит как `uart` |
-| `http` | встроен (сервис) | `http.v1` | — | HTTP/1.1-сервер: маршрутизация, `/api/status`, `/api/led/*`, `/ip`, текстовый 404 |
+| `http` | встроен (сервис) | `http.v1` | — | HTTP/1.1-сервер: маршрутизация, `/api/status`, `/api/led/*`, `/ip`, текстовый 404. Для HTTP/1.1 соединение остаётся открытым, пока клиент не пришлёт `Connection: close` |
 | `store` | встроен (сервис) | — | `http` | Потоковая запись `PUT /flash/<path>`, `PUT /fs/<path>` (`X-Upload-Token`), форматирование; выключен по умолчанию (`-DSTORE_SUPPORT=ON`) |
-| `site` | встроен (сервис) | — | `http` | Статика и `.gz` из `/flash/site/`, HTML 404 (`/flash/site/404.html` или встроенная); включён по умолчанию (`-DSITE_SUPPORT=OFF` убирает) |
+| `site` | встроен (сервис) | — | `http` | Статика и `.gz` из `/flash/site/`, HTML 404 (`/flash/site/404.html` или встроенная); включён по умолчанию (`-DSITE_SUPPORT=OFF` убирает). Файлы `.mp4` читаются с microSD (`/fs`), с поддержкой HTTP Range и ответа 206. Файл отдаётся кусками по 4096 байт и целиком в память не загружается |
 | `coap` | встроен по требованию | `coap.v1` | — | RFC 7252 CoAP + Observe + Block1/Block2, UDP или DTLS 1.2 PSK |
 | `mqtt` | встроен по требованию | `mqtt.v1` | — | MQTT 5.0 (CONNECT/PUBLISH/SUBSCRIBE/PINGREQ), TCP или TLS; выключен по умолчанию (`-DMQTT_SUPPORT=ON`) |
 | `rpc` | встроен по требованию | `rpc.v1` | — | Консоль по RPC (метод `cmd`); включён по умолчанию (`-DRPC_SUPPORT=OFF` убирает) |
@@ -292,30 +301,52 @@ sequenceDiagram
 
 ## Что где лежит на железе
 
+### Карта памяти STM32H743VIT6 (`ld/STM32H743VI.ld`)
+
+| Область | Адрес | Размер | Содержимое |
+| --- | --- | ---: | --- |
+| **Flash (код ядра)** | `0x08000000` | 1920 КиБ | Ядро и встроенные апплеты |
+| **Flash (CONFIG)** | `0x081E0000` | 128 КиБ | Последний сектор: `DeviceSecrets` и `FlashConfig` |
+| **AXI SRAM** | `0x24000000` | 512 КиБ | `.data`, `.bss`, DMA, куча |
+| **DTCM**, в скрипте называется `CCMRAM` | `0x20000000` | 128 КиБ | Буферы, доступные только процессору; на F407 они лежат в CCMRAM |
+
+SRAM1/2/3 (288 КиБ) и SRAM4 (64 КиБ) в этом скрипте не используются. Внешняя память H743 — W25Q64 на QUADSPI, 8 МиБ, LittleFS `/flash`.
+
 ### Карта памяти STM32F407VET6 (`ld/STM32F407VE.ld`)
 
 | Область | Адрес | Размер | Содержимое |
 | --- | --- | ---: | --- |
 | **Flash (код ядра)** | `0x08000000` | 384 КБ | Ядро `appcore`: драйверы, `kernel::rtos`, LittleFS, mbedTLS (PSK + X.509/ECDSA), `KernelRuntime`, `boot_guard`, общий сетевой код, все восемь встроенных компонентов (`uart`, `http`, `store`, `site`, `rpc`, `iot`, `coap`, `mqtt`) и Lua 5.4.7. Около **366 КБ (95%)** (`.text` + `.data`) |
 | **Flash (сектор 7)** | `0x08060000` | 128 КБ | `DeviceSecrets` + `FlashConfig` (CRC-32): Wi-Fi, IoT-креды, настройки |
-| **Main SRAM (DMA)** | `0x20000000` | 128 КБ | Куча (8 КБ) для транзиентных нужд runtime, пул Lua (24 КБ), стеки `app-loop` (8 КБ) и `esp-driver` (2 КБ), DMA UART, буфер SWD-моста; занято около 97 КБ (76%) |
+| **Main SRAM (DMA)** | `0x20000000` | 128 КБ | Куча (8 КБ) для транзиентных нужд runtime, пул Lua (24 КБ), стеки `app-loop` (16 КБ) и `net-driver` (8 КБ), DMA-кольцо 16 КБ, буфер SWD-моста |
 | **CCMRAM (non-DMA)** | `0x10000000` | 64 КБ | Пул mbedTLS (20 КБ), `g_lwip_net`, LittleFS, `KernelTlsSession`, `ModuleLoader`/`EventLoop`, пулы lwIP (`PBUF_POOL`, PCB/TCP_SEG/ARP); занято около 58 КБ (90%) |
 | **Backup SRAM** | `0x40024000` | 4 КБ | Счётчик загрузок и флаги `boot_guard` (безопасный режим, `uart_loading`) |
 
 ### Файловые системы
 
 ```text
-W25Q16 (2 МБ, SPI1, LittleFS → /flash/)
+Внешняя flash, LittleFS → /flash/
+F407: W25Q16, 2 МБ, SPI1
+H743: W25Q64, 8 МиБ, QUADSPI
 ├── apps/
 │   ├── autostart.txt      # список апплетов автозапуска
 │   └── <name>.json        # манифесты метаданных и properties для iot-platform
 ├── cfg/
 │   └── iot.json           # настройки апплета iot (logsEnabled, logLevel)
-└── site/                  # статика для встроенного site
+└── site/                  # HTML и картинки для встроенного site
 
-microSD (SDIO, LittleFS → /fs/)   # опционально: -DSDCARD_SUPPORT=ON
-└── boot.txt               # счётчик загрузок платы
+microSD (SDIO, LittleFS → /fs/)   # опционально: -DSDCARD_SUPPORT=ON; на h743-debug включено
+├── boot.txt               # счётчик загрузок платы
+└── site/fireplace.mp4     # исходный ролик, 30708261 байт; отдаётся по /fireplace.mp4
 ```
+
+`tools/publish_site.py` записывает на внешнюю flash HTML и картинки и пропускает `.mp4`. Ролик загружается на карту:
+
+```powershell
+python tools/upload.py <ip> site/fireplace.mp4 site/fireplace.mp4 --area card
+```
+
+Главная страница называет плату `stm32h7 · esp32-c3`. Элемент `<video>` использует `src=/fireplace.mp4` с `autoplay`, `loop` и `playsinline`, без атрибута `controls`.
 
 Сценарии Lua можно держать в любом каталоге `/flash` или `/fs`; путь передаётся в `!LUA run`.
 
@@ -323,12 +354,14 @@ microSD (SDIO, LittleFS → /fs/)   # опционально: -DSDCARD_SUPPORT=O
 
 | Периферия | Пины STM32 | Назначение |
 | --- | --- | --- |
-| ESP32-C3 (netlink) | UART: PB10 (TX), PB11 (RX); SPI: PB12 (CS), PB13 (SCK), PB14 (MISO), PC3 (MOSI); READY: PC0 → C3 GPIO10 | Мост 802.3 в Wi-Fi. UART: 460800 → 4.67 Мбод с OVER8, DMA. SPI: slave SPI2, 5 МГц, mode 0, клокирование по уровню READY |
-| Консоль (USART2) | PA2 (TX), PA3 (RX) | Логи и встроенная консоль `uart`, 115200 бод. TX работает; RX на текущей плате не отвечает |
-| W25Q16 (SPI1) | PA15 (CS), PB3 (SCK), PB4 (MISO), PB5 (MOSI) | Внешняя флеш 2 МБ (`/flash/`) |
-| microSD (SDIO) | PC8–PC12, PD2 | Карта памяти (`/fs/`); опционально, `-DSDCARD_SUPPORT=ON` |
-| LED / heartbeat | PA1 / PD12 | Управляемый LED / системный пульс |
-| SWD | PA13 (SWDIO), PA14 (SWCLK) | Прошивка, отладка и SWD-мост консоли. SWO не выведен: PB3 занят W25Q16 |
+| ESP32-C3 (netlink) | UART: PB10 (TX), PB11 (RX); SPI: PB12 (CS), PB13 (SCK), PB14 (MISO), PC3 (MOSI); READY: PC0 → C3 GPIO10 | Мост 802.3 в Wi-Fi. UART: 460800 → 4.67 Мбод с OVER8, DMA. SPI: slave SPI2, mode 0, клокирование по уровню READY. Частота задаётся `NETLINK_SPI_CLOCK_HZ`; исходное значение по умолчанию 5 МГц, последний SPI-клок стенда H743 и C3 был 4 МГц. Сейчас стенд собран на UART, после handshake линия 4666667 бод |
+| Консоль F407 (USART2) | PA2 (TX), PA3 (RX) | Логи и встроенная консоль `uart`, 115200 бод. TX работает; RX на текущей плате не отвечает |
+| Консоль H743 (USB-C CDC) | PA11 (D−), PA12 (D+) | Логи и команды консоли через USB CDC. Копия вывода доступна в кольце SWD-лога |
+| W25Q16 на F407 (SPI1) | PA15 (CS), PB3 (SCK), PB4 (MISO), PB5 (MOSI) | Внешняя флеш 2 МБ (`/flash/`) |
+| W25Q64 на H743 (QUADSPI) | QUADSPI | Внешняя флеш 8 МиБ (`/flash/`) |
+| microSD (SDIO) | PC8–PC12, PD2 | Карта памяти (`/fs/`), 4-битная шина, 12 МГц; опционально, `-DSDCARD_SUPPORT=ON` |
+| LED / heartbeat | PA1 / PD12 на F407; PA1 / PE1 на H743 | Управляемый LED / системный пульс. На H743 PD12 занят QUADSPI IO1 |
+| SWD | PA13 (SWDIO), PA14 (SWCLK) | Прошивка, отладка и журнал по SWD |
 
 ![STM32F4 → ESP32-C3: прозрачный мост 802.3 по UART (netlink)](docs/esp32c3-stm32f4-uart.svg)
 
@@ -373,6 +406,10 @@ cd firmware
 cmake --preset stm32-debug
 cmake --build --preset stm32-debug --target appcore
 
+# STM32H743: build/h743-debug/appcore_h743.elf
+cmake --preset h743-debug -DNETLINK_TRANSPORT=spi -DNETLINK_SPI_CLOCK_HZ=4000000
+cmake --build --preset h743-debug --target appcore_h743
+
 # 2. Запись секретов в сектор 7 Flash (один раз)
 cmake --build --preset stm32-debug --target provision_secrets
 
@@ -405,7 +442,7 @@ BW16_TRANSPORT=uart bash bridges/bw16/build.sh
 Прошивка подключает STM32-часть канала как компонент `netbridge::stm32`.
 Локальный checkout задаётся через `-DNETBRIDGE_SOURCE_DIR=<путь>` или
 переменную окружения `NETBRIDGE_SOURCE_DIR`; без него прошивка сама берёт
-опубликованный репозиторий с тегом `v0.2.0` (`NETBRIDGE_GIT_URL`,
+опубликованный репозиторий с тегом `v0.3.0` (`NETBRIDGE_GIT_URL`,
 `NETBRIDGE_GIT_TAG` переопределяют адрес и версию). Компонент содержит кодек,
 выбранный PHY (UART/SPI) и драйвер lwIP-интерфейса; требования к заголовкам
 ядра и lwIP перечислены в его README.
@@ -416,7 +453,7 @@ UART1 моста: TX GPIO7 → PB11, RX GPIO6 ← PB10, GND общий. Кана
 1.5 Мбит/с) и оставляет самый быстрый, прошедший переключение и проверку
 целостности. NVS модуля хранит ssid/pass, если `WIFI_CONFIG` пришёл с флагом `SAVE`. Форматы `WIFI_STATUS`, `WIFI_SCAN`, `IF_INFO`, `STATS` и OTA зафиксированы в `netlink/net_link_proto.h` репозитория netbridge.
 
-SPI-канал (STM32 с `-DNETLINK_TRANSPORT=spi`; мост C3 dual-listen подхватит SPI сам): C3 — SPI2 master, STM32 — SPI2 slave. C3 GPIO5 → PB12 (CS), GPIO4 → PB13 (SCK), GPIO3 → PC3 (MOSI), GPIO2 → PB14 (MISO), STM32 PC0 → C3 GPIO10 (READY), GND общий. CS на каждую DMA-транзакцию ~1 КиБ, остаток дополняется `0x00`. C3 клокирует, только пока его TX не пуст или READY высок (и пока SPI — активный PHY); раз в 500 мс уходит один пробный чанк, пока скан идёт. 10 и 8 МГц на этой разводке давали CRC-ошибки, поэтому шина работает на 5 МГц. Смена скорости на SPI отключена.
+SPI-канал (STM32 с `-DNETLINK_TRANSPORT=spi`; мост C3 dual-listen подхватит SPI сам): C3 — SPI2 master, STM32 — SPI2 slave. C3 GPIO5 → PB12 (CS), GPIO4 → PB13 (SCK), GPIO3 → PC3 (MOSI), GPIO2 → PB14 (MISO), STM32 PC0 → C3 GPIO10 (READY), GND общий. CS на каждую DMA-транзакцию 1024 байта, остаток дополняется `0x00`. C3 клокирует, только пока его TX не пуст или READY высок (и пока SPI — активный PHY); раз в 500 мс уходит один пробный чанк, пока скан идёт. Частота — параметр сборки `NETLINK_SPI_CLOCK_HZ`, одинаковый на STM32 и на C3. Исходное значение по умолчанию — 5 МГц. Стенд STM32H743 и ESP32-C3 собран на 4 МГц: при 8 МГц загрузка `/fireplace.mp4` останавливалась на несколько секунд, а средняя скорость была ниже, чем на 4 МГц. На 4 МГц загрузка шла ровно, около 220 КБ/с. Смена скорости на SPI во время работы отключена. Поле `uart` в `/api/status` для SPI показывает заданную частоту.
 
 ### Хост-тесты (doctest + CTest)
 

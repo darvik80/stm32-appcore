@@ -61,6 +61,7 @@ struct ConnSlot {
     char         forwarded_host[kHdrValCap]{};
     char         real_ip[kHdrValCap]{};
     char         range[kRangeCap]{};
+    bool         keep_alive     = false;
     uint32_t     content_length = 0;
     uint32_t     body_received  = 0;
     int8_t       handler_idx    = -1;
@@ -173,6 +174,26 @@ void release_conn(ConnSlot& c, bool close_sock) noexcept
     }
 }
 
+void finish_conn(ConnSlot& c, bool ok) noexcept
+{
+    if (!ok || !c.keep_alive) {
+        release_conn(c, true);
+        return;
+    }
+    void (*done)(void*) = nullptr;
+    void* done_ctx = nullptr;
+    if (c.state == ConnState::Stream) {
+        done     = c.stream_src.done;
+        done_ctx = c.stream_src.ctx;
+    }
+    const KernelSocket s = c.sock;
+    c = ConnSlot{};
+    c.sock        = s;
+    c.state       = ConnState::Headers;
+    c.handler_idx = -1;
+    if (done) done(done_ctx);
+}
+
 bool send_all(KernelSocket sock, const uint8_t* data, uint32_t len) noexcept
 {
     if (!g_k || !g_k->net || !g_k->net->send) return false;
@@ -187,7 +208,8 @@ bool send_all(KernelSocket sock, const uint8_t* data, uint32_t len) noexcept
 }
 
 size_t format_head(char* buf, size_t cap, const char* status, const char* ctype,
-                   const char* content_encoding, const char* extra, uint32_t body_len) noexcept
+                   const char* content_encoding, const char* extra, uint32_t body_len,
+                   bool keep_alive) noexcept
 {
     applet_util::Text t(buf, cap);
     t.add("HTTP/1.1 ").add(status).add("\r\nContent-Type: ").add(ctype);
@@ -201,12 +223,12 @@ size_t format_head(char* buf, size_t cap, const char* status, const char* ctype,
         const size_t n = std::strlen(extra);
         if (n >= 2 && extra[n - 2] == '\r' && extra[n - 1] == '\n') {
             t.add("Content-Length: ").add_uint(body_len)
-             .add("\r\nConnection: close\r\n\r\n");
+             .add(keep_alive ? "\r\nConnection: keep-alive\r\n\r\n" : "\r\nConnection: close\r\n\r\n");
             return t.ok() ? t.size() : 0u;
         }
     }
     t.add("\r\nContent-Length: ").add_uint(body_len)
-     .add("\r\nConnection: close\r\n\r\n");
+     .add(keep_alive ? "\r\nConnection: keep-alive\r\n\r\n" : "\r\nConnection: close\r\n\r\n");
     return t.ok() ? t.size() : 0u;
 }
 
@@ -215,9 +237,11 @@ int api_respond_hdr(HttpConnId conn, const char* status, const char* ctype,
                     const char* body, uint32_t len)
 {
     char hdr[256];
-    const size_t hlen = format_head(hdr, sizeof hdr, status, ctype, content_encoding, extra, len);
+    ConnSlot* slot = find_conn(conn);
+    const bool keep = slot && slot->keep_alive;
+    const size_t hlen = format_head(hdr, sizeof hdr, status, ctype, content_encoding, extra, len, keep);
     if (hlen == 0) {
-        if (ConnSlot* c = find_conn(conn)) release_conn(*c, true);
+        if (slot) release_conn(*slot, true);
         return 0;
     }
 
@@ -227,7 +251,7 @@ int api_respond_hdr(HttpConnId conn, const char* status, const char* ctype,
     }
 
     if (ConnSlot* c = find_conn(conn)) {
-        release_conn(*c, true);
+        finish_conn(*c, ok);
     } else if (g_k && g_k->net && g_k->net->close) {
         g_k->net->close(conn);
     }
@@ -270,7 +294,7 @@ bool stream_step(ConnSlot& c) noexcept
 {
     if (c.state != ConnState::Stream) return false;
     if (c.stream_off >= c.stream_len) {
-        release_conn(c, true);
+        finish_conn(c, true);
         return false;
     }
 
@@ -294,7 +318,7 @@ bool stream_step(ConnSlot& c) noexcept
     }
     c.stream_off += static_cast<uint32_t>(n);
     if (c.stream_off >= c.stream_len) {
-        release_conn(c, true);
+        finish_conn(c, true);
         return false;
     }
     return true;
@@ -314,7 +338,8 @@ int api_respond_stream_hdr(HttpConnId conn, const char* status, const char* ctyp
 {
     ConnSlot* slot = find_conn(conn);
     char hdr[256];
-    const size_t hlen = format_head(hdr, sizeof hdr, status, ctype, content_encoding, extra, len);
+    const bool keep = slot && slot->keep_alive;
+    const size_t hlen = format_head(hdr, sizeof hdr, status, ctype, content_encoding, extra, len, keep);
     if (!slot || hlen == 0 || (len > 0 && (!src || !src->read))) {
         if (src && src->done) src->done(src->ctx);
         if (slot) release_conn(*slot, true);
@@ -330,7 +355,7 @@ int api_respond_stream_hdr(HttpConnId conn, const char* status, const char* ctyp
     }
     if (len == 0) {
         if (src && src->done) src->done(src->ctx);
-        release_conn(*slot, true);
+        finish_conn(*slot, true);
         return 1;
     }
 
@@ -422,6 +447,7 @@ bool parse_request_line(ConnSlot& c, const char* line) noexcept
     if (plen == 0 || p[0] != '/' || plen >= sizeof c.path) return false;
     std::memcpy(c.path, p, plen);
     c.path[plen] = '\0';
+    c.keep_alive = std::strstr(line, "HTTP/1.1") != nullptr;
     return true;
 }
 
@@ -438,6 +464,14 @@ void parse_header_line(ConnSlot& c, const char* line) noexcept
         copy_trimmed(line + 10, c.real_ip, sizeof c.real_ip);
     } else if (starts_with_ci(line, "range:")) {
         copy_trimmed(line + 6, c.range, sizeof c.range);
+    } else if (starts_with_ci(line, "connection:")) {
+        for (const char* p = line; *p; ++p) {
+            if (starts_with_ci(p, "close")) {
+                c.keep_alive = false;
+                break;
+            }
+            if (starts_with_ci(p, "keep-alive")) c.keep_alive = true;
+        }
     }
 }
 
@@ -550,7 +584,10 @@ void dispatch_headers(ConnSlot& c) noexcept
             if (is_get) log_outcome(c, "served by applet");
             // A streamed body stays open until the last chunk. Close only when
             // the handler finished the response itself.
-            if (c.state != ConnState::Free && c.state != ConnState::Stream) release_conn(c, true);
+            if (c.state != ConnState::Free && c.state != ConnState::Stream &&
+                !(c.state == ConnState::Headers && !c.got_req_line)) {
+                release_conn(c, true);
+            }
             return;
         }
         if (act == HTTP_READ_BODY) {
@@ -596,7 +633,7 @@ void feed_body(ConnSlot& c, const uint8_t* data, uint32_t len) noexcept
     c.body_received += take;
     if (c.body_received >= c.content_length && c.state == ConnState::Body) {
         if (h.cb.on_complete) h.cb.on_complete(c.sock, h.cb.ctx);
-        if (c.state != ConnState::Free) release_conn(c, true);
+        if (c.state == ConnState::Body) release_conn(c, true);
     }
 }
 
